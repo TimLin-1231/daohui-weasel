@@ -275,6 +275,51 @@ and the next 101 keys, over 80 s, were all logged `server late (echo)`.
   fail when their part of the fix is taken out (the old server answered the 500 ms
   command in 203 ms, as in the real trace).
 
+## Every request its own answer (0.17.4.22)
+
+A key could be taken with nothing coming of it (once) when another application's
+request came in while it was being handled.
+
+- **Server** (`WeaselServerImpl.cpp`): the pipe threads (one per client) shared the
+  `PipeServer`'s one buffer, and each read its client's next request into it outside the
+  lock requests are handled under (`g_api_mutex`). A request that came in while a key was
+  being handled cleared `has_body`, so the key's answer went out as the result alone (the
+  client then parsed what was left of its own request: nothing); one with text (a new
+  application's `StartSession`) also wrote that text over the answer. The text of a
+  request waiting for the lock was written over by the answer being written: a new
+  session lost its client's name, and with it its `app_options`. And when writing an
+  answer failed because its client had given up waiting (the timeouts of 0.17.4.12), its
+  text stayed in the buffer, and the next answer with text, to any client, came after it:
+  that client read the stale answer, another application's commit. Now every pipe thread
+  has a `PipeConnection` with a buffer of its own; the handlers read the request's text
+  and write the answer there (`ServerImpl::m_request`, set under the lock), and an
+  answer's text is dropped when writing it fails. What goes over the pipe is unchanged:
+  the front ends of 0.17.4.19 to 0.17.4.21 work with this server.
+- **Front end** (`WeaselTSF`): a key's answer is applied in an edit session requested
+  with `TF_ES_ASYNCDONTCARE`. An application that grants it later than at once
+  (`TF_S_ASYNC`; Word 365, upstream #1155) can first have the text service send the key's
+  release, the caret position (`_UpdateCompositionWindow`) or a focus change, and the
+  session read what those had left in the client's buffer: a request without text writes
+  its header over the answer's first line, the release's answer replaces it; either way
+  the key's commit was lost. `_UpdateComposition` now copies the answer when it asks for
+  the session (`ResponseCopy`, `include/ResponseParser.h`), and the session
+  (`CUpdateCompositionEditSession`) applies the copy. Where the session is granted at once
+  (most applications; Chromium's text store grants a lock at once unless it already holds
+  one) it runs inside the request, before anything else is sent, and reads what it read
+  before. Not yet seen in an application that grants it late.
+- **Test** (`test\TestIpcConcurrency\run.bat [client-folder] [--read-late]`, x64, VS 2022
+  Build Tools): the real server's dispatch (`Run()` without `Start()`) with a stand-in for
+  Rime that answers every key with a text naming its session and key, on a pipe of the
+  test's own; DaoHuiServer is never touched. The clients are compiled from their sources
+  and read every answer with the real `ResponseParser`. Before the fix: 6 failed (a key
+  while another application's key, caret move or new session came in; a new session's
+  client name; the next key after a client gave up got that client's answer; four
+  applications typing at once, nothing held: 9 of 800 keys without their own answer).
+  After: all pass, also with the client of 0.17.4.19/0.17.4.20 (`git archive 04a7bb7
+  WeaselIPC`; 0.17.4.21's is the current one). `--read-late` checks what the edit session
+  read up to 0.17.4.21: the three front-end checks fail. `test\TestIpcTimeout` still
+  passes.
+
 ## Building
 
 Requirements (already on the development machine):

@@ -7,6 +7,9 @@
 class CCandidateList;
 class CLangBarItemButton;
 class CCompartmentEventSink;
+namespace weasel {
+struct ResponseCopy;
+}
 
 void TsfDebugLog(const wchar_t* fmt, ...);
 
@@ -88,6 +91,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   /* ITfEditSession */
   STDMETHODIMP DoEditSession(TfEditCookie ec);
+  // DaoHui: what DoEditSession did, with the answer _UpdateComposition copied
+  // when it asked for the session (EditSession.cpp).
+  HRESULT _ApplyResponse(TfEditCookie ec, weasel::ResponseCopy& answer);
 
   /* ITfActiveLanguageProfileNotifySink */
   STDMETHODIMP OnActivated(REFCLSID clsid,

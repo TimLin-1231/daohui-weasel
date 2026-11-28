@@ -6,11 +6,50 @@
 #include <WeaselUtility.h>
 
 namespace weasel {
+// DaoHui: one client's pipe, with a buffer of its own for the client's
+// requests and their answers. Up to 0.17.4.21 every pipe thread (one per
+// client) used the PipeServer's one buffer, and read its client's next
+// request into it outside the lock requests are handled under (g_api_mutex).
+// A request that came in while another client's key was being handled took
+// that key's answer away (has_body cleared; a request with text wrote it over
+// the answer): the key was taken and nothing came of it. The text of a
+// request waiting for the lock (a new session's client name) was written over
+// by the answer being written. Now each pipe thread reads into its own
+// buffer, and the handlers read the request's text and write the answer in
+// it (ServerImpl::m_request). What goes over the pipe is unchanged.
+class PipeConnection : public PipeChannel<DWORD, PipeMessage> {
+ public:
+  PipeConnection(HANDLE pipe, size_t buffer_size)
+      : PipeChannel(std::wstring(), NULL, buffer_size), pipe_(pipe) {}
+
+  // The next request; its text, when it has one, is in ReceiveBuffer().
+  PipeMessage Receive() {
+    PipeMessage msg;
+    _Receive(pipe_, &msg, sizeof(msg));
+    return msg;
+  }
+
+  // The answer: the result and the text written here (operator<<) since the
+  // last one. The text is dropped also when writing fails (the client gave
+  // up waiting); up to 0.17.4.21 it stayed in the buffer, and the next answer
+  // with text, to any client, came after it: that client read the stale one.
+  void Respond(DWORD result) {
+    try {
+      _Send(pipe_, result);
+    } catch (...) {
+      ClearBufferStream();
+      throw;
+    }
+  }
+
+ private:
+  HANDLE pipe_;  // (the server's thread closes it)
+};
+
 class PipeServer : public PipeChannel<DWORD, PipeMessage> {
  public:
   using ServerRunner = std::function<void()>;
-  using Respond = std::function<void(Msg)>;
-  using ServerHandler = std::function<void(PipeMessage, Respond)>;
+  using ServerHandler = std::function<void(PipeMessage, PipeConnection&)>;
 
   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
 
@@ -209,11 +248,19 @@ int ServerImpl::Run() {
   // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
   //
-  auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
+  auto listener = [this](PipeMessage msg, PipeConnection& request) -> void {
     ULONGLONG start = ::GetTickCount64();
     std::lock_guard guard(g_api_mutex);
     ULONGLONG locked = ::GetTickCount64();
-    HandlePipeMessage(msg, resp);
+    // DaoHui: the handlers read the request's text and write the answer in
+    // this client's own buffer (PipeConnection), under the lock.
+    struct Current {
+      PipeConnection*& request;
+      ~Current() { request = nullptr; }
+    } current{m_request};
+    m_request = &request;
+    HandlePipeMessage(msg,
+                      [&request](DWORD result) { request.Respond(result); });
     LogSlowRequest(msg, start, locked, ::GetTickCount64());
   };
   pipeThread = std::make_unique<boost::thread>(
@@ -238,9 +285,9 @@ DWORD ServerImpl::OnStartSession(WEASEL_IPC_COMMAND uMsg,
   if (!m_pRequestHandler)
     return 0;
   return m_pRequestHandler->AddSession(
-      reinterpret_cast<LPWSTR>(channel->ReceiveBuffer()),
+      reinterpret_cast<LPWSTR>(m_request->ReceiveBuffer()),
       [this](std::wstring& msg) -> bool {
-        *channel << msg;
+        *m_request << msg;
         return true;
       });
 }
@@ -260,7 +307,7 @@ DWORD ServerImpl::OnKeyEvent(WEASEL_IPC_COMMAND uMsg,
     return 0;
 
   auto eat = [this](std::wstring& msg) -> bool {
-    *channel << msg;
+    *m_request << msg;
     return true;
   };
   return m_pRequestHandler->ProcessKeyEvent(KeyEvent(wParam), lParam, eat);
@@ -378,7 +425,7 @@ DWORD ServerImpl::OnHighlightCandidateOnCurrentPage(WEASEL_IPC_COMMAND uMsg,
                                                     DWORD lParam) {
   if (m_pRequestHandler) {
     auto eat = [this](std::wstring& msg) -> bool {
-      *channel << msg;
+      *m_request << msg;
       return true;
     };
     m_pRequestHandler->HighlightCandidateOnCurrentPage(wParam, lParam, eat);
@@ -391,7 +438,7 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
                                DWORD lParam) {
   if (m_pRequestHandler) {
     auto eat = [this](std::wstring& msg) -> bool {
-      *channel << msg;
+      *m_request << msg;
       return true;
     };
     m_pRequestHandler->ChangePage(wParam, lParam, eat);
@@ -496,14 +543,15 @@ PipeServer::ServerRunner PipeServer::GetServerRunner(
 
 void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
   try {
+    // DaoHui: this client's own buffer (see PipeConnection).
+    PipeConnection connection(pipe, buff_size);
     for (;;) {
-      Res msg;
-      _Receive(pipe, &msg, sizeof(msg));
-      handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
+      PipeMessage msg = connection.Receive();
+      handler(msg, connection);
     }
   } catch (...) {
-    _FinalizePipe(pipe);
   }
+  _FinalizePipe(pipe);
 }
 
 // weasel::Server

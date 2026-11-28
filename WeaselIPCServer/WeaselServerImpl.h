@@ -10,6 +10,7 @@
 
 namespace weasel {
 class PipeServer;
+class PipeConnection;
 
 typedef CWinTraits<WS_DISABLED, WS_EX_TRANSPARENT> ServerWinTraits;
 
@@ -92,6 +93,9 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
 
   std::unique_ptr<PipeServer> channel;
+  // DaoHui: the pipe of the request being handled (set under g_api_mutex):
+  // the handlers read its text and write its answer there.
+  PipeConnection* m_request = nullptr;
   std::unique_ptr<boost::thread> pipeThread;
   RequestHandler* m_pRequestHandler;  // reference
   std::map<UINT, CommandHandler> m_MenuHandlers;

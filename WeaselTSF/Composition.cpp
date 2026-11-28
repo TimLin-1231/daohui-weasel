@@ -475,13 +475,40 @@ BOOL WeaselTSF::_InsertText(com_ptr<ITfContext> pContext,
   return TRUE;
 }
 
+/* DaoHui: the session that applies the answer to the request just made (a
+ * key, mostly), copied when it is asked for: see WeaselTSF::_ApplyResponse.
+ * Up to 0.17.4.21 the text service itself was the session, and read the
+ * client's buffer when the session ran. */
+class CUpdateCompositionEditSession : public CEditSession {
+ public:
+  CUpdateCompositionEditSession(com_ptr<WeaselTSF> pTextService,
+                                com_ptr<ITfContext> pContext,
+                                weasel::ResponseCopy&& answer)
+      : CEditSession(pTextService, pContext), _answer(std::move(answer)) {}
+
+  /* ITfEditSession */
+  STDMETHODIMP DoEditSession(TfEditCookie ec) {
+    return _pTextService->_ApplyResponse(ec, _answer);
+  }
+
+ private:
+  weasel::ResponseCopy _answer;
+};
+
 void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
-  HRESULT hr;
+  HRESULT hr = E_FAIL;
+  HRESULT hrRequest = E_FAIL;
 
   _pEditSessionContext = pContext;
 
-  HRESULT hrRequest = _pEditSessionContext->RequestEditSession(
-      _tfClientId, this, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+  CUpdateCompositionEditSession* pEditSession;
+  if ((pEditSession = new CUpdateCompositionEditSession(
+           this, _pEditSessionContext,
+           weasel::ResponseCopy::Take(m_client))) != NULL) {
+    hrRequest = _pEditSessionContext->RequestEditSession(
+        _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+    pEditSession->Release();
+  }
   _async_edit = !!(hr == TF_S_ASYNC);
   if (FAILED(hrRequest))
     TsfDebugLog(L"update: request=%08x", hrRequest);

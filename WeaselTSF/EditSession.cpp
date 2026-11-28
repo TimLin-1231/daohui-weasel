@@ -3,7 +3,22 @@
 #include "CandidateList.h"
 #include "ResponseParser.h"
 
+// (Not asked for since 0.17.4.22: _UpdateComposition asks for a
+// CUpdateCompositionEditSession. This reads the client's buffer as it is now.)
 STDAPI WeaselTSF::DoEditSession(TfEditCookie ec) {
+  weasel::ResponseCopy answer = weasel::ResponseCopy::Take(m_client);
+  return _ApplyResponse(ec, answer);
+}
+
+// DaoHui: `answer` was copied when the session was asked for
+// (_UpdateComposition). An application may grant the session later than at
+// once (TF_S_ASYNC; Word 365, upstream #1155), after the text service has
+// sent the key's release, the caret position or a focus change: up to
+// 0.17.4.21 the session read the client's buffer when it ran, whatever those
+// had left there, and the key's commit was lost (test\TestIpcConcurrency).
+// Granted at once (most applications), it reads what it read before.
+HRESULT WeaselTSF::_ApplyResponse(TfEditCookie ec,
+                                  weasel::ResponseCopy& answer) {
   // get commit string from server
   std::wstring commit;
   weasel::Config config;
@@ -11,7 +26,7 @@ STDAPI WeaselTSF::DoEditSession(TfEditCookie ec) {
   weasel::ResponseParser parser(&commit, context.get(), &_status, &config,
                                 &_cand->style());
 
-  bool ok = m_client.GetResponseData(std::ref(parser));
+  bool ok = answer.Parse(parser);
 
   _UpdateLanguageBar(_status);
 
