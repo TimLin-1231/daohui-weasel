@@ -13,7 +13,7 @@ C:\Users\User\anaconda3\python.exe tools\package_daohui_data.py --check    priva
 C:\Users\User\anaconda3\python.exe tools\package_daohui_data.py --smoke [--no-gram]
 ```
 
-- Output: `D:\src\daohui\output\data_daohui` (43 files, 26.8 MB, about 6.4 MB as 7z/LZMA).
+- Output: `D:\src\daohui\output\data_daohui` (50 files, about 29.6 MB; `FILES.txt` has the list).
   Scratch: `D:\.rime-harness\pkg` (the script refuses any path under `D:\Document`).
 - `FILES.txt` in the output lists every file with its relative path (`lua\…`, `opencc\…`)
   for the NSIS data section. `FILES.txt` itself does not need to be installed.
@@ -35,17 +35,31 @@ C:\Users\User\anaconda3\python.exe tools\package_daohui_data.py --smoke [--no-gr
   `user.yaml`, a swapped ocd2, the MOE dict) failed on every one of them.
 - `--smoke` installs the result virtually (fork data + `data_daohui` as the shared dir,
   an empty user dir, the LM hard-linked from a scratch copy), deploys, also deploys
-  `weasel.yaml` as DaoHuiDeployer does, types 4 sentences and checks the deployed configs.
-  It then repeats with a user's own `default/weasel/asus_zhuyin.custom.yaml` on top.
-  Both pass, with and without the LM.
+  `weasel.yaml` as DaoHuiDeployer does, types 9 inputs (4 basic sentences, and one each
+  for five features stock Rime gets wrong: a one-key-off typo, 的/得/地, mixed Chinese
+  and English, Taiwan wording, numbers) and checks the deployed configs. It fails on any
+  librime error line, except, without the LM, the lines that say the LM is missing.
+  A second, shorter check then runs in its own process, always without the LM: a fresh
+  user dir with a user's own `default/weasel/asus_zhuyin.custom.yaml` on top, deployed
+  but not typed in, checking that the custom values win and the other product defaults
+  stay. `--smoke` and `--smoke --no-gram` both pass (package from rime-asus-zhuyin
+  5607637, 2026-11-28: 9/9 each; without the LM, 42 error lines, all of them the
+  LM-missing kind).
 
 ## What the installer must do
 
 1. Copy everything listed in `FILES.txt` into `$INSTDIR\data`, keeping the subfolders.
-   The current `install.nsi` data section has no `lua` folder. Add
-   `SetOutPath $INSTDIR\data\lua` + `File "data\lua\*.lua"`, and remove the folder on
-   uninstall/upgrade (`Delete "$R1\data\lua\*.*"`, `RMDir "$R1\data\lua"`, and the same
-   for `$INSTDIR`). opencc needs `*.json` + `*.ocd2`, which the section already copies.
+   `install.nsi` does this by wildcard (`data_daohui\*.*` without `FILES.txt`,
+   `lua\*.lua`, `opencc\*.json`, `opencc\*.ocd2`), so a new top-level file, `lua\*.lua`
+   or `opencc\*.json` / `*.ocd2` needs no NSIS change; a new subfolder, or another file
+   type in `lua\` or `opencc\`, is left out without a warning and needs a `File` line.
+   It does not compare the files with `FILES.txt` or look at the `--check` result: build
+   the installer only from a package whose build and `--check` both passed.
+   On upgrade, `.onInit` backs up the whole old `data` folder, `lua\` and `opencc\`
+   included (`install.nsi` 169-171), and the `DaoHui` install section copies it into the
+   new `$INSTDIR\data` before the new files are written (243-246), so a file that a newer
+   package drops stays installed. The `$R1` cleanup (185-192) has no `lua` line; the uninstaller removes
+   `data\lua`.
 2. `default.yaml` and `weasel.yaml` in `data_daohui` **replace** the stock ones. They are the
    stock files with DaoHui's defaults appended as a root `__patch`; see below.
 
@@ -82,7 +96,7 @@ data packages):
 | `essay.txt` | `use_preset_vocabulary`, and the scale of McBopomofo weights | rime-essay, LGPL-3.0 |
 | `key_bindings.yaml`, `punctuation.yaml`, `symbols.yaml` | via `default.yaml` / punctuator | rime-prelude, LGPL-3.0 |
 | `default.yaml`, `weasel.yaml` | replaced by the patched copies in the package | rime-prelude LGPL-3.0 / Weasel GPL-3.0 |
-| `opencc/t2s.json`, `t2tw.json` + ocd2 | `simplifier@zh_hans`, `simplifier@zh_hant_tw` | OpenCC, Apache-2.0 |
+| `opencc/t2s.json`, `t2tw.json`, `s2tw.json` + ocd2 | `simplifier@zh_hans`, `simplifier@zh_hant_tw`; Lua opens `t2tw` (asus_edit, asus_fix, asus_lang, asus_learn, asus_typo) and `s2tw` (asus_fix) | OpenCC, Apache-2.0 |
 | `stroke.dict.yaml` | named by bopomofo's reverse lookup, unused (`dependencies: []`, no reverse-lookup translator) | LGPL-3.0 |
 
 The package (`data_daohui`):
@@ -90,7 +104,7 @@ The package (`data_daohui`):
 | File | Source data | Licence of the source | Private data in the developer's copy? | In the package |
 |---|---|---|---|---|
 | `asus_zhuyin.schema.yaml` | repository | GPL-3.0 (project) | no | copy, `raw_keys: true` |
-| `terra_pinyin.asus.dict.yaml` | repository; imports `terra_pinyin`, `.mcb`, `.tw`, `.personal` | project | no | copy |
+| `terra_pinyin.asus.dict.yaml` | repository; imports `terra_pinyin`, `.mcb`, `.tw`, `.personal`, `.synced` | project | no | copy |
 | `terra_pinyin.mcb.dict.yaml` | McBopomofo `BPMFMappings.txt` + `phrase.occ` (commit e663357dfdfa), weights rescaled with `essay.txt` | MIT (BPMFMappings originally from libtabe `tsi.src`, BSD) + LGPL-3.0 | no | rebuilt; identical to the developer's file |
 | `terra_pinyin.tw.dict.yaml` | Taiwan MOE dictionaries (國語辭典簡編本 / 重編本 / 成語典) | **CC BY-ND 3.0 TW: no derivatives may be distributed** | no, but not redistributable | **empty stub** |
 | `terra_pinyin.personal.dict.yaml` | `lexicon/personal_words.txt` (ASUS / MS Bopomofo / old Weasel exports) | private | **yes** (the developer's own words) | **empty stub** |
@@ -98,16 +112,17 @@ The package (`data_daohui`):
 | `grammar.yaml` | repository (names the LM `wanxiang-lts-zh-hant`) | project | no | copy |
 | `default.yaml` | stock + `rime/default.custom.yaml` | LGPL-3.0 + project | no | patched copy |
 | `weasel.yaml` | stock + `rime/weasel.custom.yaml` | GPL-3.0 + project | no (generic exe names; author `TimLin-1231`) | patched copy |
-| `lua/*.lua` (18 files) | repository | project | comments only, see "Findings" | copy (identical) |
+| `lua/*.lua` (22 files) | repository (git-tracked files only; `asus_fix_data.lua` is generated from terra_pinyin syllables by `tools/build_fix_data.py`) | project (`asus_fix_data.lua`: terra_pinyin, LGPL-3.0) | comments only, see "Findings" | copy (identical) |
 | `lua/asus_zhuyin_data.lua` | terra_pinyin syllables; `max_en_len` over the English list | LGPL-3.0 | in theory (`max_en_len`) | rebuilt; identical |
 | `opencc/asus_en.*` | easy_en + `lexicon/english_words.txt` | LGPL-3.0 (+ private) | **yes** (3 words, rank 0) | rebuilt without them |
 | `opencc/asus_en_prefix.*`, `asus_en_fix.*` | the same + SymSpell word frequencies | LGPL-3.0 + MIT | **yes** | rebuilt without them |
 | `opencc/asus_en_follow.*` | SymSpell word pairs, display forms from the English list | MIT (+ LGPL forms) | in theory | rebuilt; identical |
 | `opencc/asus_next.*` (next-word prediction) | McBopomofo `phrase.occ` + personal words | MIT + private | **yes** | rebuilt without personal words |
+| `opencc/asus_next_word.*` (next words after a commit) | collocations of `zh-hant-t-essay-bgw.gram` (rime-octagram-data), kept where both words are in McBopomofo's word list | LGPL-3.0 + MIT | no | rebuilt; identical to the developer's file |
 | `opencc/asus_seg.*` (word splitting for learning) | McBopomofo `phrase.occ` + personal words | MIT + private | **yes** | rebuilt without personal words |
 | `opencc/asus_tw.*` (Taiwan spellings) | `essay.txt` + McBopomofo + terra_pinyin readings, **no MOE** | LGPL-3.0 + MIT | no | rebuilt; identical |
 | `shortcuts.example.txt` | repository | project | no | copy (template; see note) |
-| `DAOHUI_DATA_LICENSES.txt` | written by the script: sources + the McBopomofo and SymSpell MIT notices (required in copies) | – | – | new |
+| `DAOHUI_DATA_LICENSES.txt` | written by the script: sources + the McBopomofo and SymSpell MIT notices (required in copies) + the LGPL-3.0 text (`docs/licenses/LGPL-3.0.txt` in the input-method repository) | – | – | new |
 
 Not shipped:
 
@@ -120,7 +135,7 @@ Not shipped:
 | `emails.txt` | private (absent now; addresses live in `asus_learn.userdb`), read from the user dir only |
 | `terra_pinyin.tw.dict.yaml` (MOE) | CC BY-ND. The developer keeps his own in his user dir, which overrides the stub |
 | `wanxiang-lts-zh-hant.gram` (410 MB) | downloaded by the settings app into the user dir (octagram looks in the user dir first) |
-| `zh-hant-t-essay-bgw.gram` | the old LM, unused |
+| `zh-hant-t-essay-bgw.gram` | the old LM, not used for conversion. The package build reads its collocations for `opencc/asus_next_word.*`, so it must be in `rime/` (`tools/fetch_models.py`); without it the build stops |
 | `build/` | rebuilt by the deployer (deploy of the package on an empty user dir: about 4 s) |
 
 MOE derivation, checked: MOE data reaches only `terra_pinyin.tw` (`build_lexicon.build_tw`).
