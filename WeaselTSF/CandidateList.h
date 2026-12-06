@@ -52,6 +52,7 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void UpdateInputPosition(RECT const& rc);
   void Destroy();
   void DestroyAll();
+  void AttachTSF(com_ptr<WeaselTSF> pTextService) { _tsf = pTextService; }
   void StartUI();
   void EndUI();
 

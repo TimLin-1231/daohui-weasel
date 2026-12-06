@@ -4,11 +4,11 @@
 #include <KeyEvent.h>
 #include "CandidateList.h"
 
-static weasel::KeyEvent prevKeyEvent;
-static BOOL prevfEaten = FALSE;
-static int keyCountToSimulate = 0;
+static thread_local weasel::KeyEvent prevKeyEvent;
+static thread_local BOOL prevfEaten = FALSE;
+static thread_local int keyCountToSimulate = 0;
 // DaoHui: when the Caps Lock presses counted by keyCountToSimulate were sent.
-static DWORD capsSentTick = 0;
+static thread_local DWORD capsSentTick = 0;
 
 /* Caps Lock (DaoHui).
  * When Rime has used Caps Lock (to switch between Chinese and English) and
@@ -242,6 +242,25 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
         ke.keycode = ibus::Down;
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
+    }
+    // DaoHui: in Chinese mode, strip LOCK_MASK from navigation keys (arrows,
+    // PageUp/PageDown, Home/End) so librime's F4 / Ctrl+` switcher menu still
+    // responds when Caps Lock is on (asus_caps.lua runs after the switcher).
+    if (!_status.ascii_mode && (ke.mask & ibus::LOCK_MASK)) {
+      switch (ke.keycode) {
+        case ibus::Up:
+        case ibus::Down:
+        case ibus::Left:
+        case ibus::Right:
+        case ibus::Prior:
+        case ibus::Next:
+        case ibus::Home:
+        case ibus::End:
+          ke.mask &= ~ibus::LOCK_MASK;
+          break;
+        default:
+          break;
+      }
     }
     if (keyCountToSimulate && ke.keycode == ibus::Caps_Lock &&
         !(ke.mask & ibus::RELEASE_MASK) &&

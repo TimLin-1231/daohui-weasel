@@ -5,6 +5,7 @@
 #include <ShellScalingApi.h>
 #include <VersionHelpers.hpp>
 #include <WeaselIPCData.h>
+#include <DaoHuiBrand.h>
 
 #include "VerticalLayout.h"
 #include "HorizontalLayout.h"
@@ -64,6 +65,7 @@ WeaselPanel::WeaselPanel(weasel::UI& ui)
       hide_candidates(false),
       pDWR(ui.pdwr()),
       _UICallback(ui.uiCallback()),
+      _HintCallback(ui.hintCallback()),
       _m_gdiplusToken(0) {
   m_iconDisabled.LoadIconW(IDI_RELOAD, STATUS_ICON_SIZE, STATUS_ICON_SIZE,
                            LR_DEFAULTCOLOR);
@@ -90,6 +92,11 @@ WeaselPanel::WeaselPanel(weasel::UI& ui)
 }
 
 WeaselPanel::~WeaselPanel() {
+  if (ptimer == UINT_PTR(this)) {
+    if (IsWindow())
+      ::KillTimer(m_hWnd, AUTOREV_TIMER);
+    ptimer = 0;
+  }
   Gdiplus::GdiplusShutdown(_m_gdiplusToken);
   delete m_layout;
   m_layout = NULL;
@@ -130,6 +137,19 @@ void WeaselPanel::_CreateLayout() {
 
 // 更新界面
 void WeaselPanel::Refresh() {
+  if (m_ctx.cinfo != m_octx.cinfo) {
+    // Candidates changed (user kept typing / navigating): exit snooze picker.
+    m_hint_picker = false;
+    m_hint_hover = -1;
+    m_saved_hint.clear();
+  }
+  if (!m_hint_picker) {
+    if (m_ctx.hint.str.empty()) {
+      m_hint_dismissed = false;
+    } else if (m_hint_dismissed) {
+      m_ctx.hint.clear();
+    }
+  }
   bool should_show_icon =
       (m_status.ascii_mode || !m_status.composing || !m_ctx.aux.empty());
   m_candidateCount = (BYTE)m_ctx.cinfo.candies.size();
@@ -161,6 +181,7 @@ void WeaselPanel::Refresh() {
     CDCHandle dc = GetDC();
     m_layout->DoLayout(dc, pDWR);
     ReleaseDC(dc);
+    _UpdateHintRects();
     _ResizeWindow();
     _RepositionWindow();
     if (m_ctx != m_octx) {
@@ -254,6 +275,156 @@ LRESULT WeaselPanel::OnMouseWheel(UINT uMsg,
   return 0;
 }
 
+static const wchar_t* kHintPillLabels[6] = {L"1小時", L"明天", L"3天",
+                                            L"7天",  L"永久", L"↩"};
+static const UINT kHintPillCommands[5] = {
+    ID_DAOHUI_HINT_1H, ID_DAOHUI_HINT_TODAY, ID_DAOHUI_HINT_3D,
+    ID_DAOHUI_HINT_7D, ID_DAOHUI_HINT_OFF};
+static const wchar_t kHintPickerMeasure[] =
+    L"隱藏：  1小時    明天    3天    7天    永久      ↩   ";
+
+void WeaselPanel::_UpdateHintRects() {
+  m_hint_close_rect.SetRectEmpty();
+  m_hint_label_rect.SetRectEmpty();
+  for (int k = 0; k < 6; ++k)
+    m_hint_pill_rects[k].SetRectEmpty();
+  if (!m_layout || !pDWR || !pDWR->pHintTextFormat)
+    return;
+  CRect hrc = m_layout->GetHintRect();
+  if (hrc.IsRectEmpty())
+    return;
+  if (!m_hint_picker) {
+    int btn_w = max(18, DPI_SCALE(18));
+    int btn_h = max(16, min(hrc.Height(), DPI_SCALE(18)));
+    int top = hrc.top + (hrc.Height() - btn_h) / 2;
+    m_hint_close_rect.SetRect(hrc.right - btn_w - DPI_SCALE(2), top,
+                              hrc.right - DPI_SCALE(2), top + btn_h);
+    return;
+  }
+  int x = hrc.left + DPI_SCALE(4);
+  int pad_x = max(4, DPI_SCALE(5));
+  int gap = max(3, DPI_SCALE(4));
+  int pill_h = max(16, hrc.Height() - DPI_SCALE(2));
+  int pill_top = hrc.top + (hrc.Height() - pill_h) / 2;
+  CSize lsz(0, 0);
+  std::wstring prefix = L"隱藏：";
+  m_layout->GetTextSizeDW(prefix, prefix.length(), pDWR->pHintTextFormat, pDWR,
+                          &lsz);
+  m_hint_label_rect.SetRect(x, hrc.top, x + lsz.cx, hrc.bottom);
+  x += lsz.cx + gap;
+  for (int k = 0; k < 5; ++k) {
+    CSize sz(0, 0);
+    std::wstring lbl = kHintPillLabels[k];
+    m_layout->GetTextSizeDW(lbl, lbl.length(), pDWR->pHintTextFormat, pDWR,
+                            &sz);
+    int w = sz.cx + pad_x * 2;
+    m_hint_pill_rects[k].SetRect(x, pill_top, x + w, pill_top + pill_h);
+    x += w + gap;
+  }
+  CSize csz(0, 0);
+  std::wstring back = kHintPillLabels[5];
+  m_layout->GetTextSizeDW(back, back.length(), pDWR->pHintTextFormat, pDWR,
+                          &csz);
+  int back_w = max(18, csz.cx + pad_x * 2);
+  int back_left = max(x, hrc.right - back_w - DPI_SCALE(2));
+  m_hint_pill_rects[5].SetRect(back_left, pill_top, back_left + back_w,
+                               pill_top + pill_h);
+}
+
+bool WeaselPanel::_DrawHintBack(CDCHandle& dc) {
+  if (!m_layout || m_candidateCount == 0 || m_ctx.hint.str.empty())
+    return false;
+  CRect hrc = m_layout->GetHintRect();
+  if (hrc.IsRectEmpty())
+    return false;
+  Gdiplus::Graphics g(dc);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+  // Subtle 1px divider above the footer bar.
+  COLORREF lc = m_style.label_text_color;
+  Gdiplus::Pen sep_pen(
+      Gdiplus::Color(48, GetRValue(lc), GetGValue(lc), GetBValue(lc)), 1.0f);
+  int sep_y = hrc.top - max(2, DPI_SCALE(3));
+  g.DrawLine(&sep_pen, hrc.left + DPI_SCALE(2), sep_y,
+             hrc.right - DPI_SCALE(2), sep_y);
+
+  COLORREF tc = m_style.text_color;
+  COLORREF hc = m_style.hilited_candidate_back_color;
+  int r = max(3, DPI_SCALE(4));
+  if (!m_hint_picker) {
+    if (m_hint_hover == 0 && !m_hint_close_rect.IsRectEmpty()) {
+      GraphicsRoundRectPath path(m_hint_close_rect, r);
+      Gdiplus::SolidBrush br(
+          Gdiplus::Color(42, GetRValue(tc), GetGValue(tc), GetBValue(tc)));
+      g.FillPath(&br, &path);
+    }
+  } else {
+    for (int k = 0; k < 6; ++k) {
+      if (m_hint_pill_rects[k].IsRectEmpty())
+        continue;
+      GraphicsRoundRectPath path(m_hint_pill_rects[k], r);
+      bool hovered = (m_hint_hover == k + 1);
+      Gdiplus::Color fill =
+          hovered ? Gdiplus::Color(235, GetRValue(hc), GetGValue(hc),
+                                   GetBValue(hc))
+                  : Gdiplus::Color(26, GetRValue(tc), GetGValue(tc),
+                                   GetBValue(tc));
+      Gdiplus::SolidBrush br(fill);
+      g.FillPath(&br, &path);
+    }
+  }
+  return true;
+}
+
+bool WeaselPanel::_DrawHintText(CDCHandle& dc) {
+  if (!m_layout || m_candidateCount == 0 || m_ctx.hint.str.empty() || !pDWR ||
+      !pDWR->pHintTextFormat)
+    return false;
+  CRect hrc = m_layout->GetHintRect();
+  if (hrc.IsRectEmpty())
+    return false;
+  if (!m_hint_picker) {
+    CRect trc(hrc.left + DPI_SCALE(4), hrc.top,
+              max(hrc.left + DPI_SCALE(4),
+                  m_hint_close_rect.left - DPI_SCALE(4)),
+              hrc.bottom);
+    _TextOut(trc, m_ctx.hint.str, m_ctx.hint.str.length(),
+             m_style.label_text_color, pDWR->pHintTextFormat.Get());
+    if (!m_hint_close_rect.IsRectEmpty()) {
+      std::wstring xstr = L"×";
+      CSize xsz(0, 0);
+      m_layout->GetTextSizeDW(xstr, xstr.length(), pDWR->pHintTextFormat, pDWR,
+                              &xsz);
+      int x = m_hint_close_rect.left +
+              max(0, (m_hint_close_rect.Width() - xsz.cx) / 2);
+      CRect xrc(x, m_hint_close_rect.top, m_hint_close_rect.right,
+                m_hint_close_rect.bottom);
+      int xcol = (m_hint_hover == 0) ? m_style.text_color
+                                     : m_style.label_text_color;
+      _TextOut(xrc, xstr, xstr.length(), xcol, pDWR->pHintTextFormat.Get());
+    }
+  } else {
+    std::wstring prefix = L"隱藏：";
+    _TextOut(m_hint_label_rect, prefix, prefix.length(),
+             m_style.label_text_color, pDWR->pHintTextFormat.Get());
+    for (int k = 0; k < 6; ++k) {
+      if (m_hint_pill_rects[k].IsRectEmpty())
+        continue;
+      std::wstring lbl = kHintPillLabels[k];
+      CSize sz(0, 0);
+      m_layout->GetTextSizeDW(lbl, lbl.length(), pDWR->pHintTextFormat, pDWR,
+                              &sz);
+      int x = m_hint_pill_rects[k].left +
+              max(0, (m_hint_pill_rects[k].Width() - sz.cx) / 2);
+      CRect prc(x, m_hint_pill_rects[k].top, m_hint_pill_rects[k].right,
+                m_hint_pill_rects[k].bottom);
+      int col = (m_hint_hover == k + 1) ? m_style.hilited_candidate_text_color
+                                        : m_style.text_color;
+      _TextOut(prc, lbl, lbl.length(), col, pDWR->pHintTextFormat.Get());
+    }
+  }
+  return true;
+}
+
 LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
                                      WPARAM wParam,
                                      LPARAM lParam,
@@ -269,6 +440,45 @@ LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
   ::KillTimer(m_hWnd, AUTOREV_TIMER);
   bar_scale_ = 1.0;
   ptimer = 0;
+  if (m_layout && !m_layout->GetHintRect().IsRectEmpty() &&
+      m_layout->GetHintRect().PtInRect(point)) {
+    if (!m_hint_picker) {
+      if (m_hint_close_rect.PtInRect(point)) {
+        m_saved_hint = m_ctx.hint.str;
+        m_hint_picker = true;
+        m_hint_hover = -1;
+        m_ctx.hint.str = kHintPickerMeasure;
+        m_octx.hint.clear();
+        Refresh();
+      }
+    } else {
+      for (int k = 0; k < 5; ++k) {
+        if (m_hint_pill_rects[k].PtInRect(point)) {
+          m_hint_picker = false;
+          m_hint_dismissed = true;
+          m_hint_hover = -1;
+          m_saved_hint.clear();
+          m_ctx.hint.clear();
+          m_octx.hint.str = L" ";
+          if (_HintCallback)
+            _HintCallback(kHintPillCommands[k]);
+          Refresh();
+          bHandled = true;
+          return 0;
+        }
+      }
+      if (m_hint_pill_rects[5].PtInRect(point)) {
+        m_hint_picker = false;
+        m_hint_hover = -1;
+        m_ctx.hint.str = m_saved_hint;
+        m_saved_hint.clear();
+        m_octx.hint.clear();
+        Refresh();
+      }
+    }
+    bHandled = true;
+    return 0;
+  }
   {
     // select by click
     CRect rect = m_layout->GetCandidateRect((int)m_ctx.cinfo.highlighted);
@@ -303,6 +513,12 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
   CPoint point;
   point.x = GET_X_LPARAM(lParam);
   point.y = GET_Y_LPARAM(lParam);
+
+  if (m_layout && !m_layout->GetHintRect().IsRectEmpty() &&
+      m_layout->GetHintRect().PtInRect(point)) {
+    bHandled = true;
+    return 0;
+  }
 
   // capture
   if (m_style.click_to_capture) {
@@ -413,7 +629,7 @@ VOID CALLBACK WeaselPanel::OnTimer(_In_ HWND hwnd,
   ::KillTimer(hwnd, idEvent);
   WeaselPanel* self = (WeaselPanel*)ptimer;
   ptimer = 0;
-  if (self) {
+  if (self && self->IsWindow() && self->m_hWnd == hwnd) {
     self->bar_scale_ = 1.0;
     self->RedrawWindow();
   }
@@ -423,8 +639,10 @@ LRESULT WeaselPanel::OnMouseMove(UINT uMsg,
                                  WPARAM wParam,
                                  LPARAM lParam,
                                  BOOL& bHandled) {
-  if (m_style.hover_type == UIStyle::NONE)
-    return 0;
+  CPoint point;
+  point.x = GET_X_LPARAM(lParam);
+  point.y = GET_Y_LPARAM(lParam);
+
   if (m_mouse_entry == false) {
     TRACKMOUSEEVENT tme;
     tme.cbSize = sizeof(TRACKMOUSEEVENT);
@@ -433,11 +651,40 @@ LRESULT WeaselPanel::OnMouseMove(UINT uMsg,
     tme.hwndTrack = m_hWnd;
     TrackMouseEvent(&tme);
   }
-  bHandled = true;
   m_mouse_entry = true;
-  CPoint point;
-  point.x = GET_X_LPARAM(lParam);
-  point.y = GET_Y_LPARAM(lParam);
+
+  // Check hover on shortcut hint bar close button / snooze pills first.
+  if (m_layout && !m_layout->GetHintRect().IsRectEmpty()) {
+    CRect hrc = m_layout->GetHintRect();
+    int new_hint_hover = -1;
+    if (hrc.PtInRect(point)) {
+      if (!m_hint_picker) {
+        if (m_hint_close_rect.PtInRect(point))
+          new_hint_hover = 0;
+      } else {
+        for (int k = 0; k < 6; ++k) {
+          if (m_hint_pill_rects[k].PtInRect(point)) {
+            new_hint_hover = k + 1;
+            break;
+          }
+        }
+      }
+      bool changed = (new_hint_hover != m_hint_hover) || (m_hoverIndex != -1);
+      m_hint_hover = new_hint_hover;
+      m_hoverIndex = -1;
+      if (changed)
+        RedrawWindow();
+      bHandled = true;
+      return 0;
+    } else if (m_hint_hover != -1) {
+      m_hint_hover = -1;
+      RedrawWindow();
+    }
+  }
+
+  if (m_style.hover_type == UIStyle::NONE)
+    return 0;
+  bHandled = true;
 
   for (size_t i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
     CRect rect = m_layout->GetCandidateRect((int)i);
@@ -468,8 +715,13 @@ LRESULT WeaselPanel::OnMouseLeave(UINT uMsg,
                                   WPARAM wParam,
                                   LPARAM lParam,
                                   BOOL& bHandled) {
+  bool need_redraw = (m_hint_hover != -1) || (m_hoverIndex != -1);
   m_hoverIndex = -1;
-  InvalidateRect(&rcw, true);
+  m_hint_hover = -1;
+  if (need_redraw)
+    RedrawWindow();
+  else
+    InvalidateRect(&rcw, true);
   m_mouse_entry = false;
   return 0;
 }
@@ -1003,29 +1255,51 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
     }
     if (m_candidateCount)
       drawn |= _DrawCandidates(memDC, true);
+    if (m_candidateCount && !m_ctx.hint.str.empty())
+      drawn |= _DrawHintBack(memDC);
     // background and candidates back, hilite back drawing end
 
     // begin  texts drawing, if pRenderTarget failed, force to reinit
     // directwrite resources
-    if (FAILED(pDWR->pRenderTarget->BindDC(memDC, &rcw))) {
-      _InitFontRes(true);
-      pDWR->pRenderTarget->BindDC(memDC, &rcw);
-    }
-    pDWR->pRenderTarget->BeginDraw();
-    // draw auxiliary string
-    if (!m_ctx.aux.str.empty())
-      drawn |= _DrawPreedit(m_ctx.aux, memDC, auxrc);
-    // draw preedit string
-    if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.str.empty())
-      drawn |= _DrawPreedit(m_ctx.preedit, memDC, preeditrc);
-    // draw candidates string
-    if (m_candidateCount)
-      drawn |= _DrawCandidates(memDC);
-    if (FAILED(pDWR->pRenderTarget->EndDraw())) {
-      _InitFontRes(true);
-      Refresh();
+    bool end_draw_failed = false;
+    if (pDWR && pDWR->pRenderTarget) {
+      if (FAILED(pDWR->pRenderTarget->BindDC(memDC, &rcw))) {
+        _InitFontRes(true);
+        if (pDWR && pDWR->pRenderTarget)
+          pDWR->pRenderTarget->BindDC(memDC, &rcw);
+      }
+      if (pDWR && pDWR->pRenderTarget) {
+        pDWR->pRenderTarget->BeginDraw();
+        // draw auxiliary string
+        if (!m_ctx.aux.str.empty())
+          drawn |= _DrawPreedit(m_ctx.aux, memDC, auxrc);
+        // draw preedit string
+        if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.str.empty())
+          drawn |= _DrawPreedit(m_ctx.preedit, memDC, preeditrc);
+        // draw candidates string
+        if (m_candidateCount)
+          drawn |= _DrawCandidates(memDC);
+        if (m_candidateCount && !m_ctx.hint.str.empty())
+          drawn |= _DrawHintText(memDC);
+        if (FAILED(pDWR->pRenderTarget->EndDraw())) {
+          end_draw_failed = true;
+        }
+      }
     }
     // end texts drawing
+
+    if (end_draw_failed && !m_retrying_paint) {
+      // DaoHui: clean up GDI objects and retry at most once (stock called
+      // Refresh() -> DoPaint() recursively without a guard, causing stack
+      // overflow if Direct2D EndDraw() kept failing).
+      ::DeleteDC(memDC);
+      ::DeleteObject(memBitmap);
+      m_retrying_paint = true;
+      _InitFontRes(true);
+      Refresh();
+      m_retrying_paint = false;
+      return;
+    }
 
     // status icon (I guess Metro IME stole my idea :)
     if (m_layout->ShouldDisplayStatusIcon()) {
@@ -1102,7 +1376,13 @@ LRESULT WeaselPanel::OnDestroy(UINT uMsg,
                                WPARAM wParam,
                                LPARAM lParam,
                                BOOL& bHandled) {
+  if (ptimer == UINT_PTR(this)) {
+    ::KillTimer(m_hWnd, AUTOREV_TIMER);
+    ptimer = 0;
+  }
   m_hoverIndex = -1;
+  m_hint_hover = -1;
+  m_hint_picker = false;
   m_sticky = false;
   delete m_layout;
   m_layout = NULL;

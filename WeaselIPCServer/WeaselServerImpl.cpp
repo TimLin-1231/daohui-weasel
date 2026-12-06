@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
+#include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <Windows.h>
 #include <resource.h>
@@ -55,17 +57,30 @@ class PipeServer : public PipeChannel<DWORD, PipeMessage> {
 
  public:
   void Listen(ServerHandler const& handler);
+  void Stop();
+  void WaitWorkers(DWORD timeout_ms);
   /* Get a server runner */
   ServerRunner GetServerRunner(ServerHandler const& handler);
 
  private:
-  void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+  void _ProcessPipeThread(HANDLE pipe, ServerHandler handler);
+  std::atomic<bool> stopping_{false};
+  std::atomic<int> active_workers_{0};
+  std::mutex worker_mutex_;
+  std::condition_variable worker_cv_;
 };
 }  // namespace weasel
 
 using namespace weasel;
 
 extern CAppModule _Module;
+
+static std::mutex g_api_mutex;
+
+void ServerImpl::SetRequestHandler(RequestHandler* pHandler) {
+  std::lock_guard<std::mutex> guard(g_api_mutex);
+  m_pRequestHandler = pHandler;
+}
 
 ServerImpl::ServerImpl()
     : m_pRequestHandler(NULL),
@@ -79,9 +94,20 @@ ServerImpl::~ServerImpl() {
 }
 
 void ServerImpl::_Finailize() {
+  {
+    std::lock_guard<std::mutex> guard(g_api_mutex);
+    m_pRequestHandler = nullptr;
+  }
   if (pipeThread != nullptr) {
+    if (channel)
+      channel->Stop();
     pipeThread->interrupt();
+    if (pipeThread->joinable()) {
+      pipeThread->timed_join(boost::posix_time::milliseconds(1000));
+    }
     pipeThread = nullptr;
+    if (channel)
+      channel->WaitWorkers(1000);
   } else {
     // avoid finalize again
     return;
@@ -98,7 +124,9 @@ LRESULT ServerImpl::OnColorChange(UINT uMsg,
                                   BOOL& bHandled) {
   if (IsUserDarkMode() != m_darkMode) {
     m_darkMode = IsUserDarkMode();
-    m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    std::lock_guard<std::mutex> guard(g_api_mutex);
+    if (m_pRequestHandler)
+      m_pRequestHandler->UpdateColorTheme(m_darkMode);
   }
   return 0;
 }
@@ -139,6 +167,7 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
+  std::lock_guard<std::mutex> guard(g_api_mutex);
   if (m_pRequestHandler) {
     m_pRequestHandler->Finalize();
     m_pRequestHandler = nullptr;
@@ -146,27 +175,40 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
   return 0;
 }
 
-LRESULT ServerImpl::OnCommand(UINT uMsg,
-                              WPARAM wParam,
-                              LPARAM lParam,
-                              BOOL& bHandled) {
-  UINT uID = LOWORD(wParam);
+void ServerImpl::_DispatchCommand(UINT uID,
+                                  LPARAM lParam,
+                                  BOOL& bHandled,
+                                  bool has_lock) {
   switch (uID) {
     case ID_WEASELTRAY_ENABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
-      return 0;
-    case ID_WEASELTRAY_DISABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
-      return 0;
+    case ID_WEASELTRAY_DISABLE_ASCII: {
+      bool enable = (uID == ID_WEASELTRAY_ENABLE_ASCII);
+      if (has_lock) {
+        if (m_pRequestHandler)
+          m_pRequestHandler->SetOption(lParam, "ascii_mode", enable);
+      } else {
+        std::lock_guard<std::mutex> guard(g_api_mutex);
+        if (m_pRequestHandler)
+          m_pRequestHandler->SetOption(lParam, "ascii_mode", enable);
+      }
+      return;
+    }
     default:;
   }
 
   std::map<UINT, CommandHandler>::iterator it = m_MenuHandlers.find(uID);
   if (it == m_MenuHandlers.end()) {
     bHandled = FALSE;
-    return 0;
+    return;
   }
   it->second();  // execute command
+}
+
+LRESULT ServerImpl::OnCommand(UINT uMsg,
+                              WPARAM wParam,
+                              LPARAM lParam,
+                              BOOL& bHandled) {
+  _DispatchCommand(LOWORD(wParam), lParam, bHandled, false);
   return 0;
 }
 
@@ -174,7 +216,7 @@ DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
                             DWORD wParam,
                             DWORD lParam) {
   BOOL handled = TRUE;
-  OnCommand(uMsg, wParam, lParam, handled);
+  _DispatchCommand(LOWORD(wParam), lParam, handled, true);
   return handled;
 }
 
@@ -200,8 +242,6 @@ int ServerImpl::Stop() {
   PostMessage(WM_QUIT);
   return 0;
 }
-
-static std::mutex g_api_mutex;
 
 // DaoHui: a request that took 100 ms or more (waiting for the lock included)
 // is written to DaoHuiServer.slow.log in the log folder, for finding what
@@ -248,9 +288,10 @@ int ServerImpl::Run() {
   // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
   //
-  auto listener = [this](PipeMessage msg, PipeConnection& request) -> void {
+  PipeServer::ServerHandler listener = [this](PipeMessage msg,
+                                              PipeConnection& request) -> void {
     ULONGLONG start = ::GetTickCount64();
-    std::lock_guard guard(g_api_mutex);
+    std::lock_guard<std::mutex> guard(g_api_mutex);
     ULONGLONG locked = ::GetTickCount64();
     // DaoHui: the handlers read the request's text and write the answer in
     // this client's own buffer (PipeConnection), under the lock.
@@ -264,12 +305,16 @@ int ServerImpl::Run() {
     LogSlowRequest(msg, start, locked, ::GetTickCount64());
   };
   pipeThread = std::make_unique<boost::thread>(
-      [this, &listener]() { channel->Listen(listener); });
+      [this, listener]() { channel->Listen(listener); });
 
   CMessageLoop theLoop;
   _Module.AddMessageLoop(&theLoop);
   int nRet = theLoop.Run();
   _Module.RemoveMessageLoop();
+  // DaoHui: stop the pipe server and drain active request threads before
+  // returning, so RimeWithWeaselHandler::Finalize() never races with live
+  // pipe workers.
+  _Finailize();
   return nRet;
 }
 
@@ -521,14 +566,45 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
 PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
     : PipeChannel(std::move(pn_cmd), s) {}
 
+void PipeServer::Stop() {
+  stopping_.store(true);
+  // Wake a thread blocked in ConnectNamedPipe() by opening and closing a
+  // dummy client connection to this server's pipe.
+  HANDLE wake = ::CreateFileW(pname.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                              NULL, OPEN_EXISTING, 0, NULL);
+  if (wake != INVALID_HANDLE_VALUE) {
+    ::CloseHandle(wake);
+  }
+}
+
+void PipeServer::WaitWorkers(DWORD timeout_ms) {
+  std::unique_lock<std::mutex> lock(worker_mutex_);
+  worker_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                      [this] { return active_workers_.load() == 0; });
+}
+
 void PipeServer::Listen(ServerHandler const& handler) {
-  for (;;) {
+  while (!stopping_.load()) {
     HANDLE pipe = INVALID_HANDLE_VALUE;
     try {
       boost::this_thread::interruption_point();
       pipe = _ConnectServerPipe(pname);
-      boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+      if (stopping_.load()) {
+        _FinalizePipe(pipe);
+        break;
+      }
+      active_workers_.fetch_add(1);
+      try {
+        boost::thread th([handler, pipe, this] {
+          _ProcessPipeThread(pipe, handler);
+        });
+      } catch (...) {
+        if (active_workers_.fetch_sub(1) == 1) {
+          std::lock_guard<std::mutex> lock(worker_mutex_);
+          worker_cv_.notify_all();
+        }
+        _FinalizePipe(pipe);
+      }
     } catch (DWORD ex) {
       _FinalizePipe(pipe);
     }
@@ -538,15 +614,26 @@ void PipeServer::Listen(ServerHandler const& handler) {
 
 PipeServer::ServerRunner PipeServer::GetServerRunner(
     ServerHandler const& handler) {
-  return [&handler, this]() { Listen(handler); };
+  return [handler, this]() { Listen(handler); };
 }
 
-void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
+void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler handler) {
+  struct WorkerGuard {
+    PipeServer* self;
+    ~WorkerGuard() {
+      if (self->active_workers_.fetch_sub(1) == 1) {
+        std::lock_guard<std::mutex> lock(self->worker_mutex_);
+        self->worker_cv_.notify_all();
+      }
+    }
+  } guard{this};
   try {
     // DaoHui: this client's own buffer (see PipeConnection).
     PipeConnection connection(pipe, buff_size);
-    for (;;) {
+    while (!stopping_.load()) {
       PipeMessage msg = connection.Receive();
+      if (stopping_.load())
+        break;
       handler(msg, connection);
     }
   } catch (...) {

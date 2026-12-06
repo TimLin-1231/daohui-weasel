@@ -229,12 +229,13 @@ class CGetTextExtentEditSession : public CEditSession {
 
 STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
+  com_ptr<ITfRange> pRangeSelection;
   com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
+  ITfRange* pRange = nullptr;
   RECT rc;
   BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+  TF_SELECTION selection = {};
+  ULONG nSelection = 0;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
                                        (LPVOID*)&pInsertAtSelection)))
@@ -242,14 +243,20 @@ STDAPI CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
                                      &nSelection)))
     return E_FAIL;
+  pRangeSelection.Attach(selection.range);
 
-  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
-    pRange->Collapse(ec, TF_ANCHOR_START);
+  if (_pComposition != nullptr &&
+      _pComposition->GetRange(&pRangeComposition) == S_OK &&
+      pRangeComposition != nullptr) {
+    pRangeComposition->Collapse(ec, TF_ANCHOR_START);
+    pRange = pRangeComposition;
   } else {
     // composition end
     // note: selection.range is always an empty range
-    pRange = selection.range;
+    pRange = pRangeSelection;
   }
+  if (pRange == nullptr)
+    return S_OK;
 
   if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
       (rc.left != 0 || rc.top != 0)) {

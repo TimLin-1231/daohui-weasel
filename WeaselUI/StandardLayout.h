@@ -36,6 +36,7 @@ class StandardLayout : public Layout {
   }
   virtual CRect GetCandidateRect(int id) const { return _candidateRects[id]; }
   virtual CRect GetStatusIconRect() const { return _statusIconRect; }
+  virtual CRect GetHintRect() const { return _hintRect; }
   virtual std::wstring GetLabelText(const std::vector<Text>& labels,
                                     int id,
                                     const wchar_t* format) const;
@@ -77,6 +78,7 @@ class StandardLayout : public Layout {
   CRect _candidateTextRects[MAX_CANDIDATES_COUNT];
   CRect _candidateCommentRects[MAX_CANDIDATES_COUNT];
   CRect _statusIconRect;
+  CRect _hintRect;
   CRect _bgRect;
   CRect _contentRect;
   IsToRoundStruct _roundInfo[MAX_CANDIDATES_COUNT];

@@ -42,8 +42,8 @@ bool ConvertKeyEvent(UINT vkey,
   }
 
   const int buf_len = 8;
-  static WCHAR buf[buf_len];
-  static BYTE table[256];
+  WCHAR buf[buf_len] = {};
+  BYTE table[256];
   // 清除Ctrl、Alt鍵狀態，以令ToUnicodeEx()返回字符
   memcpy(table, keyState, sizeof(table));
   table[VK_CONTROL] = 0;

@@ -1,7 +1,10 @@
 #pragma once
 #include <WeaselIPC.h>
 #include <WeaselUI.h>
+#include <atomic>
+#include <cstdint>
 #include <map>
+#include <mutex>
 #include <string>
 
 #include <rime_api.h>
@@ -65,9 +68,12 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   void OnUpdateUI(std::function<void()> const& cb);
   // DaoHui: creates m_keeper_session at server start if nobody is typing
   void WarmUpIfIdle();
+  // DaoHui: updates shortcut hint visibility / snooze schedule in registry
+  void ApplyHintCommand(UINT cmd);
 
  private:
   void _Setup();
+  std::string _GetHintText(RimeSessionId session_id);
   bool _IsDeployerRunning();
   void _UpdateUI(WeaselSessionId ipc_id);
   void _LoadSchemaSpecificSettings(WeaselSessionId ipc_id,
@@ -117,6 +123,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
                        uintptr_t session_id,
                        const char* message_type,
                        const char* message_value);
+  static std::mutex m_notify_mutex;
   static std::string m_message_type;
   static std::string m_message_value;
   static std::string m_message_label;
@@ -137,4 +144,5 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   // server start while nobody types (WarmUpIfIdle), that no longer falls on
   // someone's first key; otherwise the first AddSession makes it.
   RimeSessionId m_keeper_session;
+  std::atomic<int64_t> m_hint_show_after{0};
 };

@@ -192,6 +192,27 @@ void weasel::VerticalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
   if (candidates_count == 0)
     height -= _style.spacing;
 
+  /* DaoHui: unobtrusive single-line shortcut hint footer */
+  _hintRect.SetRectEmpty();
+  if (candidates_count > 0 && !_context.hint.str.empty() && pDWR &&
+      pDWR->pHintTextFormat) {
+    float scale = pDWR->dpiScaleLayout > 0 ? pDWR->dpiScaleLayout : 1.0f;
+    int sep_gap = max(5, (int)(6 * scale));
+    int pad_x = max(4, (int)(5 * scale));
+    int close_w = max(18, (int)(20 * scale));
+    CSize hsz(0, 0);
+    GetTextSizeDW(_context.hint.str, _context.hint.str.length(),
+                  pDWR->pHintTextFormat, pDWR, &hsz);
+    int hint_h = max(hsz.cy + max(4, (int)(4 * scale)), (int)(20 * scale));
+    int hint_w = pad_x + hsz.cx + max(8, (int)(10 * scale)) + close_w + pad_x;
+    width = max(width, hint_w + 2 * real_margin_x);
+    int hint_top = height + sep_gap;
+    _hintRect.SetRect(real_margin_x + offsetX, hint_top + offsetY,
+                      width - real_margin_x + offsetX,
+                      hint_top + hint_h + offsetY);
+    height = hint_top + hint_h;
+  }
+
   height += real_margin_y;
 
   if (candidates_count) {
@@ -206,6 +227,10 @@ void weasel::VerticalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
             _candidateRects[i].left - real_margin_x + width - real_margin_x);
     _candidateCommentRects[i].OffsetRect(right - _candidateRects[i].right, 0);
     _candidateRects[i].right = right;
+  }
+  if (!_hintRect.IsRectEmpty()) {
+    _hintRect.right =
+        max(_hintRect.right, width - real_margin_x + offsetX);
   }
 
   _contentSize.SetSize(width + offsetX * 2, height + offsetY * 2);

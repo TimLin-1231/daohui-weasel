@@ -37,6 +37,11 @@ void ContextUpdater::Store(Deserializer::KeyType const& k,
     _StoreCand(k, value);
     return;
   }
+
+  if (k[1] == L"hint") {
+    _StoreText(m_pTarget->p_context->hint, k, value);
+    return;
+  }
 }
 
 void ContextUpdater::_StoreText(Text& target,

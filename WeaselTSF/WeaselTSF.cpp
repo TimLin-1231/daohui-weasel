@@ -31,7 +31,7 @@ WeaselTSF::WeaselTSF() {
 
   _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
 
-  _cand = new CCandidateList(this);
+  _cand.Attach(new CCandidateList(this));
 
   DllAddRef();
 }
@@ -145,6 +145,8 @@ STDAPI WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
 
   _pThreadMgr = pThreadMgr;
   _tfClientId = tfClientId;
+  if (_cand)
+    _cand->AttachTSF(this);
 
   if (!_InitThreadMgrEventSink()) {
     failed = L"thread manager event sink";
@@ -269,8 +271,6 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
-static unsigned int retry = 0;
-
 bool WeaselTSF::_EnsureServerConnected() {
   if (!m_client.Echo()) {
     // DaoHui: a server that is there but answers late is neither reconnected
@@ -280,40 +280,59 @@ bool WeaselTSF::_EnsureServerConnected() {
     // opened again here (the session kept when the server still has it).
     if (m_client.TimedOut())
       return false;
-    weasel::LogEvent(L"echo failed: reconnecting, try %u", retry + 1);
+    weasel::LogEvent(L"echo failed: reconnecting, try %u", _serverRetry + 1);
     _Reconnect();
     // DaoHui: a reconnect the server answered late is no sign that it has
     // gone: not counted towards starting it again. The first key after the
     // pause tries again.
     if (m_client.TimedOut())
       return false;
-    retry++;
-    if (retry >= 6) {
+    _serverRetry++;
+    if (_serverRetry >= 2) {
+      const ULONGLONG now = ::GetTickCount64();
+      const bool cooled_down =
+          (_lastServerLaunchTick == 0) || (now - _lastServerLaunchTick >= 5000);
       HANDLE hMutex = CreateMutex(NULL, TRUE, DAOHUI_DEPLOYER_EXCLUSIVE_MUTEX_W);
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS) {
+      if (cooled_down && !m_client.Echo() &&
+          GetLastError() != ERROR_ALREADY_EXISTS) {
+        _lastServerLaunchTick = now;
         std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                        NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
+        if (!dir.empty()) {
+          // DaoHui: launch DaoHuiServer.exe directly on the UI thread without
+          // spawning a detached thread that captures raw `this` and races on
+          // m_client / COM. Launching via explorer.exe escapes MSIX AppData
+          // virtualization (e.g. Claude Desktop) and avoids running elevated;
+          // fall back to ShellExecuteW on DaoHuiServer.exe directly.
+          std::wstring server_exe = dir + L"\\" + DAOHUI_SERVER_EXE_W;
+          std::wstring quoted_server = L"\"" + server_exe + L"\"";
+          wchar_t win_dir[MAX_PATH] = {0};
+          HINSTANCE hInst = nullptr;
+          if (::GetWindowsDirectoryW(win_dir, MAX_PATH) > 0) {
+            std::wstring explorer_exe = std::wstring(win_dir) + L"\\explorer.exe";
+            hInst = ::ShellExecuteW(NULL, L"open", explorer_exe.c_str(),
+                                    quoted_server.c_str(), dir.c_str(),
+                                    SW_SHOWNORMAL);
+          }
+          if (reinterpret_cast<INT_PTR>(hInst) <= 32) {
+            ::ShellExecuteW(NULL, L"open", server_exe.c_str(), NULL,
+                            dir.c_str(), SW_SHOWNORMAL);
+          }
+          weasel::LogEvent(L"server not running: requested launch of %ls",
+                           server_exe.c_str());
+        }
       }
       if (hMutex) {
         CloseHandle(hMutex);
       }
-      retry = 0;
+      _serverRetry = 0;
     }
     const bool ok = m_client.Echo() != 0;
-    // DaoHui: retry counts failures in a row. Stock counted every reconnect
-    // of the process's life, so after five that had worked, the next failed
-    // Echo already ran start_service.bat.
+    // DaoHui: _serverRetry counts failures in a row.
     if (ok)
-      retry = 0;
+      _serverRetry = 0;
     return ok;
   } else {
+    _serverRetry = 0;
     return true;
   }
 }

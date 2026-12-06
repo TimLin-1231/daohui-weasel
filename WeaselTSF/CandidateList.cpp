@@ -57,11 +57,12 @@ STDMETHODIMP_(ULONG) CCandidateList::Release(void) {
 }
 
 STDMETHODIMP CCandidateList::GetDescription(BSTR* pbstr) {
-  static auto str = SysAllocString(L"Candidate List");
-  if (pbstr) {
-    *pbstr = str;
-  }
-  return S_OK;
+  if (!pbstr)
+    return E_INVALIDARG;
+  // DaoHui: allocate a fresh BSTR per COM contract (caller calls SysFreeString;
+  // returning a static BSTR caused double-free heap corruption).
+  *pbstr = SysAllocString(L"Candidate List");
+  return *pbstr ? S_OK : E_OUTOFMEMORY;
 }
 
 STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
@@ -93,7 +94,11 @@ STDMETHODIMP CCandidateList::GetUpdatedFlags(DWORD* pdwFlags) {
 }
 
 STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
+  if (!ppdim)
+    return E_INVALIDARG;
   *ppdim = nullptr;
+  if (!_tsf)
+    return E_FAIL;
   auto pThreadMgr = _tsf->_GetThreadMgr();
   if (pThreadMgr == nullptr) {
     return E_FAIL;
@@ -163,7 +168,8 @@ STDMETHODIMP CCandidateList::Finalize(void) {
 }
 
 STDMETHODIMP CCandidateList::Abort(void) {
-  _tsf->_AbortComposition(true);
+  if (_tsf)
+    _tsf->_AbortComposition(true);
   Destroy();
   return S_OK;
 }
@@ -191,7 +197,8 @@ STDMETHODIMP CCandidateList::ShowCandidateNumbers(BOOL* pIsShow) {
 }
 
 STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
-  _tsf->_AbortComposition(false);
+  if (_tsf)
+    _tsf->_AbortComposition(false);
   return E_NOTIMPL;
 }
 
@@ -233,6 +240,10 @@ void CCandidateList::DestroyAll() {
   // EndUI();
   Show(FALSE);
   _DisposeUIWindowAll();
+  _pContextDocument = nullptr;
+  // DaoHui: break the WeaselTSF <-> CCandidateList COM reference cycle on
+  // Deactivate() (re-attached in ActivateEx if this instance is reused).
+  _tsf = nullptr;
 }
 UIStyle& CCandidateList::style() {
   // return _ui->style();
@@ -243,7 +254,7 @@ HWND CCandidateList::_GetActiveWnd() {
   com_ptr<ITfDocumentMgr> pDocumentMgr;
   com_ptr<ITfContext> pContext;
   com_ptr<ITfContextView> pContextView;
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf ? _tsf->_GetThreadMgr() : nullptr;
 
   HWND w = NULL;
 
@@ -267,7 +278,7 @@ HRESULT CCandidateList::_UpdateUIElement() {
   HRESULT hr = S_OK;
 
   com_ptr<ITfUIElementMgr> pUIElementMgr;
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf ? _tsf->_GetThreadMgr() : nullptr;
   if (nullptr == pThreadMgr) {
     return S_OK;
   }
@@ -281,7 +292,7 @@ HRESULT CCandidateList::_UpdateUIElement() {
 }
 
 void CCandidateList::StartUI() {
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf ? _tsf->_GetThreadMgr() : nullptr;
   if (!pThreadMgr) {
     return;
   }
@@ -298,7 +309,13 @@ void CCandidateList::StartUI() {
   if (!_ui->uiCallback())
     _ui->SetUICallBack([this](size_t* const sel, size_t* const hov,
                               bool* const next, bool* const scroll_next) {
-      _tsf->HandleUICallback(sel, hov, next, scroll_next);
+      if (_tsf)
+        _tsf->HandleUICallback(sel, hov, next, scroll_next);
+    });
+  if (!_ui->hintCallback())
+    _ui->SetHintCallback([this](UINT cmd) {
+      if (_tsf)
+        _tsf->HandleHintCommand(cmd);
     });
   pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid);
   // pUIElementMgr->UpdateUIElement(uiid);
@@ -309,7 +326,7 @@ void CCandidateList::StartUI() {
 }
 
 void CCandidateList::EndUI() {
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf ? _tsf->_GetThreadMgr() : nullptr;
   if (pThreadMgr) {
     com_ptr<ITfUIElementMgr> emgr;
     auto hr = pThreadMgr->QueryInterface(&emgr);
@@ -436,4 +453,10 @@ void WeaselTSF::HandleUICallback(size_t* const sel,
     _HandleMouseHoverEvent(*hov);
   else if (next || scroll_next)
     _HandleMousePageEvent(next, scroll_next);
+}
+
+void WeaselTSF::HandleHintCommand(UINT cmd) {
+  if (_EnsureServerConnected()) {
+    m_client.TrayCommand(cmd);
+  }
 }

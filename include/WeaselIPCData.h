@@ -124,10 +124,12 @@ struct Context {
     preedit.clear();
     aux.clear();
     cinfo.clear();
+    hint.clear();
   }
   bool empty() const { return preedit.empty() && aux.empty() && cinfo.empty(); }
   bool operator==(const Context& ctx) {
-    if (preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo)
+    if (preedit == ctx.preedit && aux == ctx.aux && cinfo == ctx.cinfo &&
+        hint == ctx.hint)
       return true;
     return false;
   }
@@ -143,6 +145,7 @@ struct Context {
   Text preedit;
   Text aux;
   CandidateInfo cinfo;
+  Text hint;
 };
 // for icon type in tip
 enum IconType { SCHEMA, FULL_SHAPE };

@@ -27,7 +27,8 @@ DirectWriteResources::DirectWriteResources(weasel::UIStyle& style,
       pPreeditTextFormat(NULL),
       pTextFormat(NULL),
       pLabelTextFormat(NULL),
-      pCommentTextFormat(NULL) {
+      pCommentTextFormat(NULL),
+      pHintTextFormat(NULL) {
   D2D1_TEXT_ANTIALIAS_MODE mode =
       _style.antialias_mode <= 3
           ? (D2D1_TEXT_ANTIALIAS_MODE)(_style.antialias_mode)
@@ -141,6 +142,9 @@ HRESULT DirectWriteResources::InitResources(const wstring& label_font_face,
   init_font(label_font_face, label_font_point, pLabelTextFormat, wrapping);
   init_font(comment_font_face, comment_font_point, pCommentTextFormat,
             wrapping);
+  int hint_pt = max(8, min(9, (label_font_point > 0 ? label_font_point : 10) - 1));
+  init_font(!comment_font_face.empty() ? comment_font_face : font_face,
+            hint_pt, pHintTextFormat, DWRITE_WORD_WRAPPING_NO_WRAP);
   return S_OK;
 }
 

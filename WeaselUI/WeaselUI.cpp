@@ -1,22 +1,46 @@
 #include "stdafx.h"
 #include <WeaselUI.h>
 #include "WeaselPanel.h"
+#include <unordered_map>
 
 using namespace weasel;
+
+namespace {
+// Per-HWND map of active auto-hide timers on the UI thread, avoiding a single
+// global raw pointer that can dangle when Destroy(true) runs before WM_TIMER.
+std::unordered_map<HWND, weasel::UIImpl*>& AutoHideTimers() {
+  static std::unordered_map<HWND, weasel::UIImpl*> timers;
+  return timers;
+}
+}  // namespace
 
 class weasel::UIImpl {
  public:
   WeaselPanel panel;
 
-  UIImpl(weasel::UI& ui) : panel(ui), shown(false) {}
-  ~UIImpl() {}
+  UIImpl(weasel::UI& ui) : panel(ui), shown(false), counting_down(false) {}
+  ~UIImpl() { CancelTimer(); }
+  void CancelTimer() {
+    if (panel.IsWindow()) {
+      KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
+      AutoHideTimers().erase(panel.m_hWnd);
+    } else {
+      auto& timers = AutoHideTimers();
+      for (auto it = timers.begin(); it != timers.end();) {
+        if (it->second == this)
+          it = timers.erase(it);
+        else
+          ++it;
+      }
+    }
+    counting_down = false;
+  }
   void Refresh() {
     if (!panel.IsWindow())
       return;
-    if (timer) {
+    if (counting_down) {
       Hide();
-      KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
-      timer = 0;
+      CancelTimer();
     }
     panel.Refresh();
   }
@@ -24,26 +48,24 @@ class weasel::UIImpl {
   void Hide();
   void ShowWithTimeout(size_t millisec);
   bool IsShown() const { return shown; }
+  bool IsCountingDown() const { return counting_down; }
 
   static VOID CALLBACK OnTimer(_In_ HWND hwnd,
                                _In_ UINT uMsg,
                                _In_ UINT_PTR idEvent,
                                _In_ DWORD dwTime);
   static const int AUTOHIDE_TIMER = 20121220;
-  static UINT_PTR timer;
   bool shown;
+  bool counting_down;
 };
-
-UINT_PTR UIImpl::timer = 0;
 
 void UIImpl::Show() {
   if (!panel.IsWindow())
     return;
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
-  if (timer) {
-    KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
-    timer = 0;
+  if (counting_down) {
+    CancelTimer();
   }
 }
 
@@ -52,9 +74,8 @@ void UIImpl::Hide() {
     return;
   panel.ShowWindow(SW_HIDE);
   shown = false;
-  if (timer) {
-    KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
-    timer = 0;
+  if (counting_down) {
+    CancelTimer();
   }
 }
 
@@ -64,9 +85,10 @@ void UIImpl::ShowWithTimeout(size_t millisec) {
   DLOG(INFO) << "ShowWithTimeout: " << millisec;
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
+  counting_down = true;
+  AutoHideTimers()[panel.m_hWnd] = this;
   SetTimer(panel.m_hWnd, AUTOHIDE_TIMER, static_cast<UINT>(millisec),
            &UIImpl::OnTimer);
-  timer = UINT_PTR(this);
 }
 VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
                               _In_ UINT uMsg,
@@ -74,9 +96,14 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
                               _In_ DWORD dwTime) {
   DLOG(INFO) << "OnTimer:";
   KillTimer(hwnd, idEvent);
-  UIImpl* self = (UIImpl*)timer;
-  timer = 0;
+  auto& timers = AutoHideTimers();
+  auto it = timers.find(hwnd);
+  if (it == timers.end())
+    return;
+  UIImpl* self = it->second;
+  timers.erase(it);
   if (self) {
+    self->counting_down = false;
     self->Hide();
     self->shown = false;
   }
@@ -104,6 +131,7 @@ bool UI::Create(HWND parent) {
 
 void UI::Destroy(bool full) {
   if (pimpl_) {
+    pimpl_->CancelTimer();
     // destroy panel
     if (pimpl_->panel.IsWindow()) {
       pimpl_->panel.DestroyWindow();
@@ -142,7 +170,7 @@ void UI::ShowWithTimeout(size_t millisec) {
 }
 
 bool UI::IsCountingDown() const {
-  return pimpl_ && pimpl_->timer != 0;
+  return pimpl_ && pimpl_->IsCountingDown();
 }
 
 bool UI::IsShown() const {

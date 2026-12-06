@@ -12,6 +12,7 @@
 #include <map>
 #include <regex>
 #include <rime_api.h>
+#include <DaoHuiHintPref.h>
 #include "DaoHuiAI.h"
 
 #define TRANSPARENT_COLOR 0x00000000
@@ -129,17 +130,12 @@ void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
-  // Dangerous, don't touch
-  static char app_name[256] = {0};
-  auto ret = rime_api->get_property(session_id, "client_app", app_name,
-                                    sizeof(app_name) - 1);
-  if (!ret || u8tow(app_name) == std::wstring(L"explorer.exe"))
-    boost::thread th([=]() {
-      ::Sleep(100);
-      if (_UpdateUICallback)
-        _UpdateUICallback();
-    });
-  else if (_UpdateUICallback)
+  // DaoHui: WeaselServerApp posts kRefreshTrayCommand asynchronously to the
+  // main thread (so Shell_NotifyIcon never runs on a pipe thread or blocks
+  // under g_api_mutex). Spawning a detached thread with Sleep(100) here was
+  // both redundant and a use-after-free hazard during server shutdown.
+  (void)session_id;
+  if (_UpdateUICallback)
     _UpdateUICallback();
 }
 
@@ -203,6 +199,34 @@ void RimeWithWeaselHandler::Initialize() {
     rime_api->config_close(&config);
   }
   m_last_schema_id.clear();
+  m_hint_show_after.store(daohui::ReadHintShowAfter(),
+                          std::memory_order_relaxed);
+}
+
+void RimeWithWeaselHandler::ApplyHintCommand(UINT cmd) {
+  int64_t next_after = daohui::ComputeHintShowAfter(cmd);
+  m_hint_show_after.store(next_after, std::memory_order_relaxed);
+  daohui::WriteHintShowAfter(next_after);
+}
+
+std::string RimeWithWeaselHandler::_GetHintText(RimeSessionId session_id) {
+  if (!session_id || !rime_api)
+    return std::string();
+  int64_t show_after = m_hint_show_after.load(std::memory_order_relaxed);
+  std::time_t now = std::time(nullptr);
+  if (!daohui::IsHintVisibleAt(show_after, now))
+    return std::string();
+  if (show_after > 0) {
+    // Snooze period expired: reset to always-show so it stays clean.
+    m_hint_show_after.store(0, std::memory_order_relaxed);
+    daohui::WriteHintShowAfter(0);
+  }
+  char buf[256] = {0};
+  if (rime_api->get_property(session_id, "asus_hint", buf, sizeof(buf) - 1) &&
+      buf[0]) {
+    return std::string(buf);
+  }
+  return std::string();
 }
 
 // DaoHui: see m_keeper_session. Called by WeaselServerApp::Run after
@@ -230,10 +254,13 @@ void RimeWithWeaselHandler::_CreateKeeperSession(const char* when) {
             << (::GetTickCount64() - start) << " ms.";
   // (The schema and option notifications its creation sent are nobody's to
   // show: left here, the next _UpdateUI of a client would pop them up.)
-  m_message_type.clear();
-  m_message_value.clear();
-  m_message_label.clear();
-  m_option_name.clear();
+  {
+    std::lock_guard<std::mutex> guard(m_notify_mutex);
+    m_message_type.clear();
+    m_message_value.clear();
+    m_message_label.clear();
+    m_option_name.clear();
+  }
 }
 
 void RimeWithWeaselHandler::Finalize() {
@@ -296,7 +323,7 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
 
   RIME_STRUCT(RimeStatus, status);
   if (rime_api->get_status(session_id, &status)) {
-    std::string schema_id = status.schema_id;
+    std::string schema_id = status.schema_id ? status.schema_id : "";
     m_last_schema_id = schema_id;
     _LoadSchemaSpecificSettings(ipc_id, schema_id);
     _LoadAppInlinePreeditSet(ipc_id, true);
@@ -354,7 +381,8 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
   for (auto& pair : m_session_status_map) {
     RIME_STRUCT(RimeStatus, status);
     if (rime_api->get_status(to_session_id(pair.first), &status)) {
-      _LoadSchemaSpecificSettings(pair.first, std::string(status.schema_id));
+      _LoadSchemaSpecificSettings(
+          pair.first, std::string(status.schema_id ? status.schema_id : ""));
       _LoadAppInlinePreeditSet(pair.first, true);
       _UpdateInlinePreeditStatus(pair.first);
       pair.second.status = status;
@@ -496,6 +524,7 @@ void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
   }
 }
 
+std::mutex RimeWithWeaselHandler::m_notify_mutex;
 std::string RimeWithWeaselHandler::m_message_type;
 std::string RimeWithWeaselHandler::m_message_value;
 std::string RimeWithWeaselHandler::m_message_label;
@@ -510,18 +539,28 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
       reinterpret_cast<RimeWithWeaselHandler*>(context_object);
   if (!self || !message_type || !message_value)
     return;
-  m_message_type = message_type;
-  m_message_value = message_value;
+  std::string label;
+  std::string opt_name;
+  bool has_option = false;
   if (RIME_API_AVAILABLE(rime_api, get_state_label) &&
       !strcmp(message_type, "option")) {
+    has_option = true;
     Bool state = message_value[0] != '!';
     const char* option_name = message_value + !state;
-    m_option_name = option_name;
+    opt_name = option_name;
     const char* state_label =
         rime_api->get_state_label(session_id, option_name, state);
     if (state_label) {
-      m_message_label = std::string(state_label);
+      label = std::string(state_label);
     }
+  }
+  std::lock_guard<std::mutex> guard(m_notify_mutex);
+  m_message_type = message_type;
+  m_message_value = message_value;
+  if (has_option) {
+    m_option_name = opt_name;
+    if (!label.empty())
+      m_message_label = label;
   }
 }
 
@@ -679,10 +718,13 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
 
   _RefreshTrayIcon(session_id, _UpdateUICallback);
 
-  m_message_type.clear();
-  m_message_value.clear();
-  m_message_label.clear();
-  m_option_name.clear();
+  {
+    std::lock_guard<std::mutex> guard(m_notify_mutex);
+    m_message_type.clear();
+    m_message_value.clear();
+    m_message_label.clear();
+    m_option_name.clear();
+  }
 }
 
 void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
@@ -754,9 +796,11 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
                                                      bool ignore_app_name) {
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
-  static char _app_name[50];
-  rime_api->get_property(session_id, "client_app", _app_name,
-                         sizeof(_app_name) - 1);
+  char _app_name[256] = {0};
+  if (!rime_api->get_property(session_id, "client_app", _app_name,
+                              sizeof(_app_name) - 1)) {
+    _app_name[0] = '\0';
+  }
   std::string app_name(_app_name);
   if (!ignore_app_name && m_last_app_name == app_name)
     return;
@@ -783,7 +827,7 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
     // load from schema.
     RIME_STRUCT(RimeStatus, status);
     if (rime_api->get_status(session_id, &status)) {
-      std::string schema_id = status.schema_id;
+      std::string schema_id = status.schema_id ? status.schema_id : "";
       RimeConfig config;
       if (rime_api->schema_open(schema_id.c_str(), &config)) {
         Bool value = False;
@@ -801,21 +845,29 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
 }
 
 bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+  std::string msg_type, msg_value, msg_label, opt_name;
+  {
+    std::lock_guard<std::mutex> guard(m_notify_mutex);
+    msg_type = m_message_type;
+    msg_value = m_message_value;
+    msg_label = m_message_label;
+    opt_name = m_option_name;
+  }
   // show as auxiliary string
   std::wstring& tips(ctx.aux.str);
   bool show_icon = false;
-  if (m_message_type == "deploy") {
-    if (m_message_value == "start")
+  if (msg_type == "deploy") {
+    if (msg_value == "start")
       if (GetThreadUILanguage() == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))
         tips = L"Deploying RIME";
       else
         tips = L"正在部署 RIME";
-    else if (m_message_value == "success")
+    else if (msg_value == "success")
       if (GetThreadUILanguage() == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))
         tips = L"Deployed";
       else
         tips = L"部署完成";
-    else if (m_message_value == "failure") {
+    else if (msg_value == "failure") {
       if (GetThreadUILanguage() ==
           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
         tips = L"有錯誤，請查看日誌 %TEMP%\\rime.daohui\\rime.daohui.*.INFO";
@@ -827,27 +879,27 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
             L"There is an error, please check the logs "
             L"%TEMP%\\rime.daohui\\rime.daohui.*.INFO";
     }
-  } else if (m_message_type == "schema") {
+  } else if (msg_type == "schema") {
     tips = /*L"【" + */ status.schema_name /* + L"】"*/;
-  } else if (m_message_type == "option") {
+  } else if (msg_type == "option") {
     status.type = SCHEMA;
-    if (m_message_value == "!ascii_mode") {
+    if (msg_value == "!ascii_mode") {
       show_icon = true;
-    } else if (m_message_value == "ascii_mode") {
+    } else if (msg_value == "ascii_mode") {
       show_icon = true;
     } else
-      tips = u8tow(m_message_label);
+      tips = u8tow(msg_label);
 
-    if (m_message_value == "full_shape" || m_message_value == "!full_shape")
+    if (msg_value == "full_shape" || msg_value == "!full_shape")
       status.type = FULL_SHAPE;
   }
   if (tips.empty() && !show_icon)
     return m_ui->IsCountingDown();
-  auto foption = m_show_notifications.find(m_option_name);
+  auto foption = m_show_notifications.find(opt_name);
   auto falways = m_show_notifications.find("always");
   if ((!add_session && (foption != m_show_notifications.end() ||
                         falways != m_show_notifications.end())) ||
-      m_message_type == "deploy") {
+      msg_type == "deploy") {
     m_ui->Update(ctx, status);
     if (m_show_notifications_time)
       m_ui->ShowWithTimeout(m_show_notifications_time);
@@ -995,6 +1047,11 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
       oa << cinfo;
 
       messages.push_back(std::string("ctx.cand=") + wtou8(ss.str()) + '\n');
+      std::string hint = _GetHintText(session_id);
+      if (!hint.empty()) {
+        messages.push_back(std::string("ctx.hint=") +
+                           escape_string<char>(hint) + '\n');
+      }
     }
     rime_api->free_context(&ctx);
   }
@@ -1501,8 +1558,8 @@ void RimeWithWeaselHandler::_GetStatus(Status& stat,
     std::string schema_id = "";
     if (status.schema_id)
       schema_id = status.schema_id;
-    stat.schema_name = u8tow(status.schema_name);
-    stat.schema_id = u8tow(status.schema_id);
+    stat.schema_name = status.schema_name ? u8tow(status.schema_name) : L"";
+    stat.schema_id = status.schema_id ? u8tow(status.schema_id) : L"";
     stat.ascii_mode = !!status.is_ascii_mode;
     stat.composing = !!status.is_composing;
     stat.disabled = !!status.is_disabled;
@@ -1552,15 +1609,21 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
     if (ctx.menu.num_candidates) {
       CandidateInfo& cinfo(weasel_context.cinfo);
       _GetCandidateInfo(cinfo, ctx);
+      std::string hint = _GetHintText(session_id);
+      if (!hint.empty()) {
+        weasel_context.hint.str = u8tow(hint);
+      }
     }
     rime_api->free_context(&ctx);
   }
 }
 
 bool RimeWithWeaselHandler::_IsSessionTSF(RimeSessionId session_id) {
-  static char client_type[20] = {0};
-  rime_api->get_property(session_id, "client_type", client_type,
-                         sizeof(client_type) - 1);
+  char client_type[32] = {0};
+  if (!rime_api->get_property(session_id, "client_type", client_type,
+                              sizeof(client_type) - 1)) {
+    return false;
+  }
   return std::string(client_type) == "tsf";
 }
 

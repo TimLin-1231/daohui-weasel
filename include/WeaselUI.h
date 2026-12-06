@@ -77,6 +77,10 @@ class UI {
           func) {
     _UICallback = func;
   }
+  std::function<void(UINT)>& hintCallback() { return _HintCallback; }
+  void SetHintCallback(std::function<void(UINT)> const& func) {
+    _HintCallback = func;
+  }
 
  private:
   UIImpl* pimpl_;
@@ -89,6 +93,7 @@ class UI {
   UIStyle ostyle_;
   std::function<void(size_t* const, size_t* const, bool* const, bool* const)>
       _UICallback;
+  std::function<void(UINT)> _HintCallback;
 };
 
 class DirectWriteResources {
@@ -152,6 +157,7 @@ class DirectWriteResources {
   ComPtr<IDWriteTextFormat1> pTextFormat;
   ComPtr<IDWriteTextFormat1> pLabelTextFormat;
   ComPtr<IDWriteTextFormat1> pCommentTextFormat;
+  ComPtr<IDWriteTextFormat1> pHintTextFormat;
   ComPtr<IDWriteTextLayout2> pTextLayout;
   ComPtr<ID2D1SolidColorBrush> pBrush;
 

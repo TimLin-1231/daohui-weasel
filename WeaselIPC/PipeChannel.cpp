@@ -185,8 +185,18 @@ HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {
       CreateNamedPipe(pn.c_str(), PIPE_ACCESS_DUPLEX,
                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                       PIPE_UNLIMITED_INSTANCES, buff_size, buff_size, 0, sa);
-  if (pipe == INVALID_HANDLE_VALUE || !::ConnectNamedPipe(pipe, NULL)) {
+  if (pipe == INVALID_HANDLE_VALUE) {
     _ThrowLastError;
+  }
+  if (!::ConnectNamedPipe(pipe, NULL)) {
+    // DaoHui: ERROR_PIPE_CONNECTED means a client connected between
+    // CreateNamedPipe and ConnectNamedPipe, which is a valid connection.
+    // Treating it as an error dropped the client and leaked the handle.
+    DWORD err = ::GetLastError();
+    if (err != ERROR_PIPE_CONNECTED) {
+      ::CloseHandle(pipe);
+      _ThrowCode(err);
+    }
   }
   return pipe;
 }

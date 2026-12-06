@@ -358,7 +358,7 @@ program_files:
   ; don't redirect on 64 bit system for auto run setting
   SetRegView 64
   ; Write autorun key
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "DaoHuiServer" "$INSTDIR\DaoHuiServer.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "DaoHuiServer" '"$INSTDIR\DaoHuiServer.exe"'
   SetRegView 32
   ; Start DaoHuiServer as the signed-in user, not elevated: Exec from this
   ; elevated installer (automatic updates included) ran the server elevated

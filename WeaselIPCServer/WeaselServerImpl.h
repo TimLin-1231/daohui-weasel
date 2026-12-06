@@ -80,15 +80,17 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   int Stop();
   int Run();
 
-  void SetRequestHandler(RequestHandler* pHandler) {
-    m_pRequestHandler = pHandler;
-  }
+  void SetRequestHandler(RequestHandler* pHandler);
   void AddMenuHandler(UINT uID, CommandHandler& handler) {
     m_MenuHandlers[uID] = handler;
   }
 
  private:
   void _Finailize();
+  void _DispatchCommand(UINT uID,
+                        LPARAM lParam,
+                        BOOL& bHandled,
+                        bool has_lock);
   template <typename _Resp>
   void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
 

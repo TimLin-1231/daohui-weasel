@@ -183,6 +183,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                         size_t* const hov,
                         bool* const next,
                         bool* const scroll_next);
+  void HandleHintCommand(UINT cmd);
 
  private:
   /* ui callback functions private */
@@ -290,4 +291,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   // when the held key was sent again (0: none on its way), so that it goes
   // through and is not held back a second time
   DWORD _pasteSentTick = 0;
+  // DaoHui: per-instance server reconnect retry counter and launch cooldown
+  // (replaces process-wide static retry and detached raw-this thread).
+  unsigned int _serverRetry = 0;
+  ULONGLONG _lastServerLaunchTick = 0;
 };

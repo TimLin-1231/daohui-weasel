@@ -58,6 +58,14 @@
 #define DAOHUI_IME_UI_CLASS_W L"DaoHuiUIClass"
 #define DAOHUI_TSF_LOG_ENV_W L"DAOHUI_TSF_LOG"
 
+/* Shortcut hint bar commands (shared across tray menu, WeaselPanel and IPC). */
+#define ID_DAOHUI_HINT_SHOW 40091
+#define ID_DAOHUI_HINT_1H 40092
+#define ID_DAOHUI_HINT_TODAY 40093
+#define ID_DAOHUI_HINT_3D 40094
+#define ID_DAOHUI_HINT_7D 40095
+#define ID_DAOHUI_HINT_OFF 40096
+
 /* TSF GUIDs (fresh uuid4 values; stock Weasel CLSID is
    {A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}). */
 #define DAOHUI_CLSID_TEXTSERVICE_WSTR L"{FBE69A4F-6AE3-456A-A1B9-F13ACE2ACBD8}"

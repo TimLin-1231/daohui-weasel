@@ -87,6 +87,9 @@ class WeaselPanel
   bool _DrawPreedit(const Text& text, CDCHandle dc, const CRect& rc);
   bool _DrawPreeditBack(const Text& text, CDCHandle dc, const CRect& rc);
   bool _DrawCandidates(CDCHandle& dc, bool back = false);
+  void _UpdateHintRects();
+  bool _DrawHintBack(CDCHandle& dc);
+  bool _DrawHintText(CDCHandle& dc);
   void _HighlightText(CDCHandle& dc,
                       const CRect& rc,
                       const COLORREF& color,
@@ -141,9 +144,18 @@ class WeaselPanel
   PDWR pDWR;
   std::function<void(size_t* const, size_t* const, bool* const, bool* const)>&
       _UICallback;
+  std::function<void(UINT)>& _HintCallback;
   float bar_scale_ = 1.0;
   float dpiScaleLayout = 1.0f;
   int m_hoverIndex = -1;
   HMONITOR m_hMonitor = NULL;
   bool m_redraw_by_monitor_change = false;
+  bool m_retrying_paint = false;
+  bool m_hint_picker = false;
+  bool m_hint_dismissed = false;
+  int m_hint_hover = -1;  // -1 none, 0 close 'x', 1..5 snooze pills, 6 cancel
+  std::wstring m_saved_hint;
+  CRect m_hint_close_rect;
+  CRect m_hint_label_rect;
+  CRect m_hint_pill_rects[6];
 };
