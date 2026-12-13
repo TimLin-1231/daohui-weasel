@@ -16,7 +16,7 @@ set "CLIENT=%~1"
 if "%CLIENT%"=="" set "CLIENT=-"
 if "%CLIENT%"=="-" set "CLIENT=%ROOT%\WeaselIPC"
 set "ARGS=%2 %3"
-set "VSDEVCMD=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"
+if not defined VSDEVCMD set "VSDEVCMD=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"
 if not exist "%VSDEVCMD%" (
   echo Error: VS 2022 Build Tools not found: "%VSDEVCMD%"
   exit /b 2

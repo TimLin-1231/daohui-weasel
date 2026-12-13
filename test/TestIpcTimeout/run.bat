@@ -8,7 +8,7 @@ rem ---------------------------------------------------------------------------
 setlocal
 set NoDefaultCurrentDirectoryInExePath=
 set "ROOT=%~dp0..\.."
-set "VSDEVCMD=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"
+if not defined VSDEVCMD set "VSDEVCMD=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\VsDevCmd.bat"
 if not exist "%VSDEVCMD%" (
   echo Error: VS 2022 Build Tools not found: "%VSDEVCMD%"
   exit /b 2

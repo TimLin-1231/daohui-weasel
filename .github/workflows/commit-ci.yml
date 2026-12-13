@@ -14,7 +14,46 @@ on:
   pull_request:
 
 jobs:
+  # The DaoHui fork uses VS 2022. Exercise the actual IPC code on private
+  # test pipes without starting an IME or packaging an upstream installer.
+  ipc:
+    if: github.ref == 'refs/heads/daohui' || github.base_ref == 'daohui'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      VSDEVCMD: C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat
+      BOOST_ROOT: ${{ github.workspace }}\boost_1_84_0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and verify Boost 1.84.0
+        shell: pwsh
+        run: |
+          curl.exe -fSL --retry 3 -o boost.7z https://archives.boost.io/release/1.84.0/source/boost_1_84_0.7z
+          if ((Get-FileHash boost.7z).Hash -ne '81a4d10075731966477276c47324ecd9cac02da49899d36c48eba66e40014f25') {
+            throw 'Boost archive SHA-256 mismatch'
+          }
+          7z x -bd -bso0 boost.7z
+      - name: Build the x64 static libraries for the IPC tests
+        shell: cmd
+        working-directory: ${{ env.BOOST_ROOT }}
+        run: |
+          set NoDefaultCurrentDirectoryInExePath=
+          call "%VSDEVCMD%" -no_logo -arch=x64 -host_arch=x64 || exit /b 1
+          call bootstrap.bat vc143 || exit /b 1
+          b2 -j%NUMBER_OF_PROCESSORS% --with-serialization --with-thread --with-chrono define=BOOST_USE_WINAPI_VERSION=0x0603 toolset=msvc-14.3 architecture=x86 address-model=64 link=static runtime-link=static threading=multi variant=release stage
+      - name: Timeout and reconnect
+        shell: cmd
+        run: call test\TestIpcTimeout\run.bat
+      - name: Concurrent key delivery
+        shell: cmd
+        run: call test\TestIpcConcurrency\run.bat
+
   lint:
+    if: github.ref != 'refs/heads/daohui' && github.base_ref != 'daohui'
     runs-on: windows-2019
     steps:
       - name: Checkout last commit
