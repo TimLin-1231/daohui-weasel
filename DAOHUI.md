@@ -348,8 +348,11 @@ waiting for one), partly with programs at "above normal" priority.
   is on the crashed stack, always passes the crash on to the filter that was there
   before, and takes its filter back when it is unloaded.
 - **Tests**: `test\TestIpcConcurrency\run.bat` (new: a killed process, the priority, the
-  CPU time; 4 checks fail with 0.17.4.22's server) and `test\TestCrashFilter\run.bat`
-  (the built `daohuix64.dll` in processes of its own; all 3 fail with the old DLL).
+  CPU time; 4 checks fail with 0.17.4.22's server), `test\TestDeadSession\run.bat` (the
+  clean-up in the handler the server is built with, on a real `rime.dll` and the packaged
+  schema: what another application is typing survives it; run after `build_daohui.bat` and
+  `package_daohui_data.py --smoke`) and `test\TestCrashFilter\run.bat` (the built
+  `daohuix64.dll` in processes of its own; all 3 fail with the old DLL).
 
 ## Building
 
