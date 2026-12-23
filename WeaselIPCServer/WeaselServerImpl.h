@@ -87,6 +87,10 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
 
  private:
   void _Finailize();
+  // DaoHui: see m_clients. All three under g_api_mutex.
+  void _RememberClient(DWORD session);
+  void _ForgetClient(DWORD session);
+  void _RemoveDeadSessions();
   void _DispatchCommand(UINT uID,
                         LPARAM lParam,
                         BOOL& bHandled,
@@ -98,6 +102,11 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   // DaoHui: the pipe of the request being handled (set under g_api_mutex):
   // the handlers read its text and write its answer there.
   PipeConnection* m_request = nullptr;
+  // DaoHui: the process of each session's client. A client that is killed
+  // never ends its session, and stock kept it until the server stopped:
+  // 678 sessions on 2026-12-22 with some 30 applications running, each on
+  // the Lua heap that is walked at every key.
+  std::map<DWORD, HANDLE> m_clients;
   std::unique_ptr<boost::thread> pipeThread;
   RequestHandler* m_pRequestHandler;  // reference
   std::map<UINT, CommandHandler> m_MenuHandlers;

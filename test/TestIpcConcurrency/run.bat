@@ -29,7 +29,7 @@ echo client: %CLIENT%
 set "OUT=%ROOT%\msbuild\test\TestIpcConcurrency"
 if not exist "%OUT%" mkdir "%OUT%"
 set "IPC=%ROOT%\WeaselIPC"
-cl /nologo /EHsc /std:c++17 /MT /O2 /W3 /DWIN32 /DNDEBUG /DUNICODE /D_UNICODE ^
+cl /nologo /MP3 /EHsc /std:c++17 /MT /O2 /W3 /DWIN32 /DNDEBUG /DUNICODE /D_UNICODE ^
   /I"%CLIENT%" /I"%ROOT%\include" /I"%BOOST_ROOT%" ^
   /Fo"%OUT%\\" /Fe"%OUT%\TestIpcConcurrency.exe" ^
   "%~dp0TestIpcConcurrency.cpp" "%~dp0ServerPart.cpp" ^

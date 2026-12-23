@@ -358,6 +358,24 @@ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
   return 0;
 }
 
+// DaoHui: nobody types in this session any more, so unlike RemoveSession
+// this leaves the application being typed in alone: its candidate window
+// stays, and it stays the active session.
+void RimeWithWeaselHandler::RemoveDeadSession(WeaselSessionId ipc_id) {
+  if (m_disabled)
+    return;
+  auto it = m_session_status_map.find(ipc_id);
+  if (it == m_session_status_map.end())
+    return;  // (gone with a maintenance)
+  if (m_active_session == ipc_id) {
+    if (m_ui)
+      m_ui->Hide();
+    m_active_session = 0;
+  }
+  rime_api->destroy_session(it->second.session_id);
+  m_session_status_map.erase(it);
+}
+
 void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {

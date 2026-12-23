@@ -108,6 +108,8 @@ class FakeRime : public weasel::RequestHandler {
     return 0;
   }
 
+  void RemoveDeadSession(DWORD id) override { RemoveSession(id); }
+
   BOOL ProcessKeyEvent(weasel::KeyEvent ke,
                        DWORD session,
                        EatLine eat) override {

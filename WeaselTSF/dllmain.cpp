@@ -8,7 +8,43 @@
 #include <time.h>
 #pragma comment(lib, "DbgHelp.lib")
 
-LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
+// DaoHui: this DLL is loaded into every application, and the filter is the
+// whole process's. Stock wrote a dump named after this DLL for a crash
+// anywhere in the application (2026-12-22: chrome.dll, tcl86t.dll) and ended
+// the process there, so neither the application's own crash handler nor
+// Windows Error Reporting ever saw it. Now only a crash with this DLL on
+// its stack is written, and every crash goes on to the filter that was
+// there before.
+static LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = NULL;
+
+// (Read from the DLL's own header: asking the loader takes its lock, which the
+// crashed thread, or one waiting for it, may hold.)
+static bool _InThisModule(const void* address) {
+  const BYTE* base = reinterpret_cast<const BYTE*>(g_hInst);
+  const IMAGE_DOS_HEADER* dos =
+      reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  const IMAGE_NT_HEADERS* nt =
+      reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+  const BYTE* at = static_cast<const BYTE*>(address);
+  return at >= base && at < base + nt->OptionalHeader.SizeOfImage;
+}
+
+// Called from the filter, which runs on top of the crashed stack.
+static bool _IsOwnCrash(const EXCEPTION_POINTERS* info) {
+  if (_InThisModule(info->ExceptionRecord->ExceptionAddress))
+    return true;
+  void* frames[62];
+  const USHORT n = CaptureStackBackTrace(0, _countof(frames), frames, NULL);
+  USHORT i = 0;
+  while (i < n && _InThisModule(frames[i]))
+    ++i;  // the filter itself
+  for (; i < n; ++i)
+    if (_InThisModule(frames[i]))
+      return true;
+  return false;
+}
+
+static void _WriteDump(EXCEPTION_POINTERS* pExceptionPointers) {
   TCHAR szFileName[MAX_PATH];
   TCHAR szAppName[MAX_PATH];
   TCHAR szDllName[MAX_PATH];
@@ -54,18 +90,34 @@ LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
                       MiniDumpNormal, &dumpInfo, NULL, NULL);
     CloseHandle(hDumpFile);
   }
-  return EXCEPTION_EXECUTE_HANDLER;
+}
+
+LONG WINAPI _UnhandledExceptionFilter(EXCEPTION_POINTERS* pExceptionPointers) {
+  if (_IsOwnCrash(pExceptionPointers))
+    _WriteDump(pExceptionPointers);
+  return g_previousFilter ? g_previousFilter(pExceptionPointers)
+                          : EXCEPTION_CONTINUE_SEARCH;
 }
 
 BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID pvReserved) {
   switch (dwReason) {
     case DLL_PROCESS_ATTACH:
       g_hInst = hInstance;
-      SetUnhandledExceptionFilter(_UnhandledExceptionFilter);
+      g_previousFilter =
+          SetUnhandledExceptionFilter(_UnhandledExceptionFilter);
       if (!InitializeCriticalSectionAndSpinCount(&g_cs, 0))
         return FALSE;
       break;
     case DLL_PROCESS_DETACH:
+      // DaoHui: unloaded while the process goes on (pvReserved is NULL): the
+      // filter must not stay behind, pointing at code that is gone. One the
+      // application set after ours is put back.
+      if (pvReserved == NULL) {
+        LPTOP_LEVEL_EXCEPTION_FILTER current =
+            SetUnhandledExceptionFilter(g_previousFilter);
+        if (current != _UnhandledExceptionFilter)
+          SetUnhandledExceptionFilter(current);
+      }
       DeleteCriticalSection(&g_cs);
       break;
   }

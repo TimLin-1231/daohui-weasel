@@ -320,6 +320,37 @@ request came in while it was being handled.
   read up to 0.17.4.21: the three front-end checks fail. `test\TestIpcTimeout` still
   passes.
 
+## Busy computers, dead clients, other programs' crashes (0.17.4.23)
+
+On 2026-12-22 the slow log had 129 keys of 100 ms or more in a day, while the server
+used 159 s of CPU time in 22 hours. Requests that never reach Rime (`input_pos`) took
+as long as keys, on a computer whose 16 processors were all busy (up to 70 threads
+waiting for one), partly with programs at "above normal" priority.
+
+- **Priority**: the threads that answer requests, and the thread that owns the
+  candidate window, run at `THREAD_PRIORITY_HIGHEST` (10, the base of an "above normal"
+  program). The process stays at normal, and so do maintenance and Ctrl+R. Measured
+  with 7 ms of work after a pause on that computer (289 samples each): the slowest 1 %
+  25 -> 16 ms, the slowest 45 -> 17 ms; 11 and 12 were no better than 10. No sample
+  reached 100 ms, so this does not show how much of the slow keys it removes.
+- **Slow log**: each line ends with the request's own CPU time and the number of
+  sessions, `(cpu 12 ms, 31 sessions)`. Little CPU time in a long request: it waited.
+  `tools/rsi.py` and `tools/doctor.py` of rime-asus-zhuyin read it.
+- **Dead clients**: an application that is killed never ends its session, and stock kept
+  it until the server stopped (210 sessions with 30 applications running; at most 678
+  that day). The server now holds a handle to each client's process and, after a new
+  session has its answer, removes up to four sessions whose process has ended. Sessions
+  of running applications are never touched, however long they are idle.
+- **Crashes**: the text service set the process-wide unhandled exception filter, wrote a
+  dump for a crash anywhere in the application (that day: in `chrome.dll` and in
+  `tcl86t.dll`, both in files named `...-daohui.dll-...dmp`) and ended the process, so
+  the application's own crash handler never ran. Now it writes one only when this DLL
+  is on the crashed stack, always passes the crash on to the filter that was there
+  before, and takes its filter back when it is unloaded.
+- **Tests**: `test\TestIpcConcurrency\run.bat` (new: a killed process, the priority, the
+  CPU time; 4 checks fail with 0.17.4.22's server) and `test\TestCrashFilter\run.bat`
+  (the built `daohuix64.dll` in processes of its own; all 3 fail with the old DLL).
+
 ## Building
 
 Requirements (already on the development machine):

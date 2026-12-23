@@ -29,6 +29,10 @@ CAppModule _Module;
 static void UseNormalPriority() {
   HANDLE self = GetCurrentProcess();
   SetPriorityClass(self, NORMAL_PRIORITY_CLASS);
+  // This thread owns the candidate window: a request that moves or shows the
+  // window waits for it, so it runs at the requests' priority
+  // (PipeServer::_ProcessPipeThread).
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   MEMORY_PRIORITY_INFORMATION memory = {MEMORY_PRIORITY_NORMAL};
   SetProcessInformation(self, ProcessMemoryPriority, &memory, sizeof(memory));
   // I/O priority has no documented setter for a process.

@@ -19,7 +19,7 @@ if not defined BOOST_ROOT set "BOOST_ROOT=D:\src\deps\boost_1_84_0"
 
 set "OUT=%ROOT%\msbuild\test\TestIpcTimeout"
 if not exist "%OUT%" mkdir "%OUT%"
-cl /nologo /EHsc /std:c++17 /MT /O2 /W3 /DWIN32 /DNDEBUG /DUNICODE /D_UNICODE ^
+cl /nologo /MP3 /EHsc /std:c++17 /MT /O2 /W3 /DWIN32 /DNDEBUG /DUNICODE /D_UNICODE ^
   /I"%ROOT%\include" /I"%BOOST_ROOT%" ^
   /Fo"%OUT%\\" /Fe"%OUT%\TestIpcTimeout.exe" ^
   "%~dp0TestIpcTimeout.cpp" "%~dp0ServerPart.cpp" ^

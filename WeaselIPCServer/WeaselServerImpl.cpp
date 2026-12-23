@@ -1,8 +1,10 @@
 ﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <intrin.h>
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
@@ -42,6 +44,12 @@ class PipeConnection : public PipeChannel<DWORD, PipeMessage> {
       ClearBufferStream();
       throw;
     }
+  }
+
+  // The process at the other end; 0 when Windows does not say.
+  DWORD ClientProcessId() const {
+    ULONG pid = 0;
+    return ::GetNamedPipeClientProcessId(pipe_, &pid) ? pid : 0;
   }
 
  private:
@@ -91,6 +99,8 @@ ServerImpl::ServerImpl()
 
 ServerImpl::~ServerImpl() {
   _Finailize();
+  for (auto& client : m_clients)
+    ::CloseHandle(client.second);
 }
 
 void ServerImpl::_Finailize() {
@@ -245,11 +255,15 @@ int ServerImpl::Stop() {
 
 // DaoHui: a request that took 100 ms or more (waiting for the lock included)
 // is written to DaoHuiServer.slow.log in the log folder, for finding what
-// keeps applications waiting. Called under g_api_mutex.
+// keeps applications waiting. Called under g_api_mutex. The CPU time is
+// this thread's own: much less than the handling time means that it waited
+// (for a processor, a page, the window's thread), not that it computed.
 static void LogSlowRequest(const PipeMessage& msg,
                            ULONGLONG start,
                            ULONGLONG locked,
-                           ULONGLONG done) {
+                           ULONGLONG done,
+                           ULONGLONG cpu_ms,
+                           size_t sessions) {
   if (done - start < 100)
     return;
   static const char* const names[] = {
@@ -272,12 +286,58 @@ static void LogSlowRequest(const PipeMessage& msg,
     ::GetLocalTime(&t);
     fprintf(f,
             "%04d-%02d-%02d %02d:%02d:%02d.%03d %s wParam=%lu session=%lu: "
-            "waited %llu ms for the lock, handled in %llu ms\n",
+            "waited %llu ms for the lock, handled in %llu ms "
+            "(cpu %llu ms, %zu sessions)\n",
             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
             t.wMilliseconds, name, msg.wParam, msg.lParam, locked - start,
-            done - locked);
+            done - locked, cpu_ms, sessions);
     fclose(f);
   } catch (...) {
+  }
+}
+
+// DaoHui: the CPU time this thread has used, in processor cycles.
+// (GetThreadTimes counts in clock ticks of 15.6 ms.)
+static ULONG64 ThreadCycles() {
+  ULONG64 cycles = 0;
+  ::QueryThreadCycleTime(::GetCurrentThread(), &cycles);
+  return cycles;
+}
+
+void ServerImpl::_RememberClient(DWORD session) {
+  const DWORD pid = session && m_request ? m_request->ClientProcessId() : 0;
+  // (It is waiting for this request's answer: the id is still its own. One
+  // that may not be opened keeps its session, as in stock.)
+  HANDLE process = pid ? ::OpenProcess(SYNCHRONIZE, FALSE, pid) : NULL;
+  if (!process)
+    return;
+  _ForgetClient(session);
+  m_clients[session] = process;
+}
+
+void ServerImpl::_ForgetClient(DWORD session) {
+  auto it = m_clients.find(session);
+  if (it == m_clients.end())
+    return;
+  ::CloseHandle(it->second);
+  m_clients.erase(it);
+}
+
+// Called after a new session's client has its answer. Each new session
+// leaves at most one dead one behind, so a few at a time keep up, and the
+// next key does not wait for a long clean-up.
+void ServerImpl::_RemoveDeadSessions() {
+  int left = 4;
+  for (auto it = m_clients.begin(); it != m_clients.end() && left > 0;) {
+    if (::WaitForSingleObject(it->second, 0) != WAIT_OBJECT_0) {
+      ++it;
+      continue;
+    }
+    if (m_pRequestHandler)
+      m_pRequestHandler->RemoveDeadSession(it->first);
+    ::CloseHandle(it->second);
+    it = m_clients.erase(it);
+    --left;
   }
 }
 
@@ -293,6 +353,8 @@ int ServerImpl::Run() {
     ULONGLONG start = ::GetTickCount64();
     std::lock_guard<std::mutex> guard(g_api_mutex);
     ULONGLONG locked = ::GetTickCount64();
+    const ULONG64 cycles = ThreadCycles();
+    const unsigned __int64 clock = ::__rdtsc();
     // DaoHui: the handlers read the request's text and write the answer in
     // this client's own buffer (PipeConnection), under the lock.
     struct Current {
@@ -302,7 +364,20 @@ int ServerImpl::Run() {
     m_request = &request;
     HandlePipeMessage(msg,
                       [&request](DWORD result) { request.Respond(result); });
-    LogSlowRequest(msg, start, locked, ::GetTickCount64());
+    const ULONGLONG done = ::GetTickCount64();
+    if (done - start >= 100) {
+      // (Both count at the processor's fixed rate, so their ratio is the
+      // share of the time this thread was running.)
+      const double elapsed = static_cast<double>(::__rdtsc() - clock);
+      const double ran = static_cast<double>(ThreadCycles() - cycles);
+      const ULONGLONG cpu_ms =
+          elapsed > 0 ? static_cast<ULONGLONG>((done - locked) *
+                                               (std::min)(ran / elapsed, 1.0))
+                      : 0;
+      LogSlowRequest(msg, start, locked, done, cpu_ms, m_clients.size());
+    }
+    if (msg.Msg == WEASEL_IPC_START_SESSION)
+      _RemoveDeadSessions();
   };
   pipeThread = std::make_unique<boost::thread>(
       [this, listener]() { channel->Listen(listener); });
@@ -329,12 +404,14 @@ DWORD ServerImpl::OnStartSession(WEASEL_IPC_COMMAND uMsg,
                                  DWORD lParam) {
   if (!m_pRequestHandler)
     return 0;
-  return m_pRequestHandler->AddSession(
+  const DWORD session = m_pRequestHandler->AddSession(
       reinterpret_cast<LPWSTR>(m_request->ReceiveBuffer()),
       [this](std::wstring& msg) -> bool {
         *m_request << msg;
         return true;
       });
+  _RememberClient(session);
+  return session;
 }
 
 DWORD ServerImpl::OnEndSession(WEASEL_IPC_COMMAND uMsg,
@@ -342,6 +419,7 @@ DWORD ServerImpl::OnEndSession(WEASEL_IPC_COMMAND uMsg,
                                DWORD lParam) {
   if (!m_pRequestHandler)
     return 0;
+  _ForgetClient(lParam);
   return m_pRequestHandler->RemoveSession(lParam);
 }
 
@@ -627,6 +705,11 @@ void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler handler) {
       }
     }
   } guard{this};
+  // DaoHui: somebody is waiting for the answer to a key. At the normal
+  // priority every busy program above it (browsers' renderers, games and
+  // scripts at "above normal") goes first. This is their level, for the few
+  // milliseconds a request takes; the rest of the server stays at normal.
+  ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   try {
     // DaoHui: this client's own buffer (see PipeConnection).
     PipeConnection connection(pipe, buff_size);

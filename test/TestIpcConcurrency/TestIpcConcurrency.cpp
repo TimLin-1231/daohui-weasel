@@ -34,6 +34,7 @@ std::wstring TestPipeName();
 #include <KeyEvent.h>
 #include <ResponseParser.h>
 #include <cstdio>
+#include <fstream>
 #include <cwchar>
 #include <functional>
 #include <string>
@@ -360,6 +361,144 @@ void ClientRequestsInBetween() {
   ::Sleep(400);  // (the server's late answer fails; its lock is free again)
 }
 
+// --- clients that are gone, and time ------------------------------------------
+
+// This program again, as another application: it starts a session and waits
+// (AnotherProcess below) until it is killed.
+struct Process {
+  PROCESS_INFORMATION info = {};
+  DWORD session = 0;
+  bool Start() {
+    wchar_t path[MAX_PATH] = {0};
+    ::GetModuleFileNameW(NULL, path, MAX_PATH);
+    const std::wstring name =
+        L"DaoHuiIpcTestReady-" + std::to_wstring(::GetTickCount64());
+    HANDLE ready = ::CreateEventW(NULL, TRUE, FALSE, name.c_str());
+    std::wstring line = L"\"" + std::wstring(path) + L"\" --client " +
+                        g_pipe_name + L" " + name;
+    STARTUPINFOW si = {sizeof(si)};
+    const bool ok =
+        ::CreateProcessW(NULL, &line[0], NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                         NULL, NULL, &si, &info) &&
+        ::WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0;
+    ::CloseHandle(ready);
+    session = server_part::LastSession();
+    return ok;
+  }
+  void Kill() {
+    ::TerminateProcess(info.hProcess, 1);
+    ::WaitForSingleObject(info.hProcess, 5000);
+  }
+  ~Process() {
+    if (info.hProcess) {
+      Kill();
+      ::CloseHandle(info.hProcess);
+      ::CloseHandle(info.hThread);
+    }
+  }
+};
+
+// The other process's part.
+int AnotherProcess(const wchar_t* ready_name) {
+  App a;
+  a.client.Connect(weasel::ServerLauncher());
+  a.client.StartSession();
+  HANDLE ready = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, ready_name);
+  if (ready)
+    ::SetEvent(ready);
+  ::Sleep(60000);  // (killed long before)
+  return 0;
+}
+
+bool HasSession(DWORD session) {
+  return server_part::AppOf(session) != L"(no session)";
+}
+
+// An application that is killed never ends its session: the server does,
+// when the next one starts; those still running keep theirs.
+void KilledApplication() {
+  std::printf("An application is killed without ending its session\n");
+  App here;
+  here.Start();
+  Process killed, running;
+  if (!killed.Start() || !running.Start()) {
+    Check(false, "the two other processes started");
+    return;
+  }
+  Check(HasSession(killed.session) && HasSession(running.session) &&
+            killed.session != running.session,
+        "both have a session");
+  App before;
+  before.Start();
+  Check(HasSession(killed.session), "while it runs, its session stays");
+  killed.Kill();
+  App after;
+  after.Start();
+  // (Removed after the new session's answer: the next request waits for it.)
+  const Answer own = Type(here.client, 'x');
+  Check(!HasSession(killed.session), "killed: its session is removed");
+  Check(HasSession(running.session), "the other process keeps its own");
+  CheckOwn(own, here, 'x', "and so does this one, whose keys go on");
+}
+
+// The slow log's last line about a key, and its CPU time (-1: none).
+std::string LastSlowKey(int* cpu) {
+  wchar_t temp[MAX_PATH] = {0};
+  ::GetEnvironmentVariableW(L"TEMP", temp, MAX_PATH);
+  std::ifstream log(std::wstring(temp) +
+                    L"\\rime.daohui\\DaoHuiServer.slow.log");
+  std::string line, last;
+  while (std::getline(log, line))
+    if (line.find(" key wParam=") != std::string::npos)
+      last = line;
+  const size_t at = last.find("(cpu ");
+  *cpu = at == std::string::npos ? -1 : std::atoi(last.c_str() + at + 5);
+  return last;
+}
+
+// The thread that answers a key runs above normal, and the slow log tells a
+// key that waited from one that computed.
+void PriorityAndSlowLog() {
+  std::printf("Priority of a key's thread, and its CPU time in the slow log\n");
+  App a;
+  a.Start();
+  int priority = THREAD_PRIORITY_ERROR_RETURN;
+  server_part::SetHold([&](server_part::Stage s, DWORD, UINT) {
+    if (s == server_part::kBeforeAnswer) {
+      priority = ::GetThreadPriority(::GetCurrentThread());
+      ::Sleep(300);
+    }
+  });
+  Type(a.client, 'x');
+  server_part::SetHold(nullptr);
+  Check(priority == THREAD_PRIORITY_HIGHEST, "a key is handled at +2");
+  Type(a.client, 'y');  // (waits for the lock: the line above is written)
+  int cpu = -1;
+  std::string line = LastSlowKey(&cpu);
+  std::printf("        %s\n", line.c_str());
+  Check(cpu >= 0 && cpu < 60, "300 ms asleep: little CPU time");
+
+  server_part::SetHold([&](server_part::Stage s, DWORD, UINT) {
+    if (s != server_part::kBeforeAnswer)
+      return;
+    // 300 ms of this thread's own time, however busy the computer is.
+    FILETIME c, e, k, u;
+    auto used = [&] {
+      ::GetThreadTimes(::GetCurrentThread(), &c, &e, &k, &u);
+      return (k.dwLowDateTime + 0ull + u.dwLowDateTime) / 10000;
+    };
+    const auto from = used();
+    while (used() - from < 300) {
+    }
+  });
+  Type(a.client, 'x');
+  server_part::SetHold(nullptr);
+  Type(a.client, 'y');
+  line = LastSlowKey(&cpu);
+  std::printf("        %s\n", line.c_str());
+  Check(cpu >= 200, "300 ms computing: that much CPU time");
+}
+
 }  // namespace
 
 std::wstring weasel::TestPipeName() {
@@ -367,6 +506,10 @@ std::wstring weasel::TestPipeName() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 4 && std::wcscmp(argv[1], L"--client") == 0) {
+    g_pipe_name = argv[2];
+    return AnotherProcess(argv[3]);
+  }
   for (int i = 1; i < argc; ++i)
     if (std::wcscmp(argv[i], L"--read-late") == 0)
       g_read_late = true;
@@ -396,6 +539,8 @@ int wmain(int argc, wchar_t** argv) {
   AfterClientGaveUp();
   ManyAtOnce();
   ClientRequestsInBetween();
+  KilledApplication();
+  PriorityAndSlowLog();
 
   std::printf("%s: %d failed\n", g_failures ? "FAILED" : "PASSED", g_failures);
   std::fflush(stdout);

@@ -58,6 +58,9 @@ struct RequestHandler {
   virtual DWORD FindSession(DWORD session_id) { return 0; }
   virtual DWORD AddSession(LPWSTR buffer, EatLine eat = 0) { return 0; }
   virtual DWORD RemoveSession(DWORD session_id) { return 0; }
+  // DaoHui: the process that started this session has ended without ending
+  // it (it was killed, or crashed).
+  virtual void RemoveDeadSession(DWORD session_id) {}
   virtual BOOL ProcessKeyEvent(KeyEvent keyEvent,
                                DWORD session_id,
                                EatLine eat) {
