@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include "WeaselServerApp.h"
+#include <DeployedEngine.h>
 #include <filesystem>
+#include <rime_api.h>
 
 // DaoHui: the command that refreshes the tray icon in the main thread.
 static constexpr UINT kRefreshTrayCommand = 40090;
@@ -37,7 +39,14 @@ int WeaselServerApp::Run() {
   });
 
   m_handler->Initialize();
-  m_handler->WarmUpIfIdle();  // DaoHui (RimeWithWeasel.cpp)
+  // DaoHui: files that another librime compiled are compiled again, as with
+  // "redeploy" in the menu, as soon as this server listens (the deployer has
+  // to find it, or it would not load the new ones).
+  if (daohui::NeedsDeployment(WeaselUserDataPath(),
+                              rime_get_api()->get_version()))
+    ::PostMessage(m_server.GetHWnd(), WM_COMMAND, ID_WEASELTRAY_DEPLOY, 0);
+  else
+    m_handler->WarmUpIfIdle();  // DaoHui (RimeWithWeasel.cpp)
   // DaoHui: requests are handled in the pipe threads, under a lock all of
   // them share, and Shell_NotifyIcon waits for Explorer's taskbar thread
   // (up to 4 s). That thread may itself be waiting for this server (a TSF

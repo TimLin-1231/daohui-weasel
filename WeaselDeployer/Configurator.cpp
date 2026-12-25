@@ -9,6 +9,7 @@
 #include <WeaselIPC.h>
 #include <WeaselIPCData.h>
 #include <WeaselUtility.h>
+#include <DeployedEngine.h>
 #pragma warning(disable : 4005)
 #include <rime_api.h>
 #include <rime_levers_api.h>
@@ -141,9 +142,10 @@ int Configurator::UpdateWorkspace(bool report_errors) {
   {
     RimeApi* rime = rime_get_api();
     // initialize default config, preset schemas
-    rime->deploy();
+    const bool deployed = !!rime->deploy();
     // initialize weasel config
     rime->deploy_config_file("weasel.yaml", "config_version");
+    daohui::NoteDeployment(WeaselUserDataPath(), rime->get_version(), deployed);
   }
 
   CloseHandle(hMutex);  // should be closed before resuming service.

@@ -692,8 +692,12 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
 }
 
 bool RimeWithWeaselHandler::_IsDeployerRunning() {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, DAOHUI_DEPLOYER_MUTEX_W);
-  bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+  // DaoHui: only look. CreateMutex (stock) is refused the mutex of a deployer
+  // that runs elevated, the installer's: the server then took it for absent
+  // and opened the files that were being compiled.
+  HANDLE hMutex = OpenMutexW(SYNCHRONIZE, FALSE, DAOHUI_DEPLOYER_MUTEX_W);
+  const bool deployer_detected =
+      hMutex || GetLastError() == ERROR_ACCESS_DENIED;
   if (hMutex) {
     CloseHandle(hMutex);
   }
@@ -888,14 +892,14 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
     else if (msg_value == "failure") {
       if (GetThreadUILanguage() ==
           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
-        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.daohui\\rime.daohui.*.INFO";
+        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.daohui\\rime.daohui.*.INFO.log";
       else if (GetThreadUILanguage() ==
                MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
-        tips = L"有错误，请查看日志 %TEMP%\\rime.daohui\\rime.daohui.*.INFO";
+        tips = L"有错误，请查看日志 %TEMP%\\rime.daohui\\rime.daohui.*.INFO.log";
       else
         tips =
             L"There is an error, please check the logs "
-            L"%TEMP%\\rime.daohui\\rime.daohui.*.INFO";
+            L"%TEMP%\\rime.daohui\\rime.daohui.*.INFO.log";
     }
   } else if (msg_type == "schema") {
     tips = /*L"【" + */ status.schema_name /* + L"】"*/;

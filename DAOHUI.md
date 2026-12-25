@@ -354,6 +354,74 @@ waiting for one), partly with programs at "above normal" priority.
   `package_daohui_data.py --smoke`) and `test\TestCrashFilter\run.bat` (the built
   `daohuix64.dll` in processes of its own; all 3 fail with the old DLL).
 
+## librime 1.19.0 (0.17.4.24)
+
+1.13.1 (Weasel 0.17.4's) until 0.17.4.23. Same data, same settings; only `rime.dll` and
+what depended on how the old one behaved:
+
+- **Why**: librime-lua ran a full Lua collection for every key and six for Enter. With the
+  user's learned data and 21 sessions, on a busy computer, CPU time per key went from
+  22.7 to 8.2 ms, keys over 50 ms from 247-398 to 2-4 of 5,041, Enter from 68 to 38 ms
+  (`tools/compare_librime.py` of rime-asus-zhuyin, both versions side by side, 3 rounds).
+- **Collections**: now librime-lua leaves its garbage for one long collection in 256;
+  `asus_translate.lua` collects at each commit instead.
+- **OpenCC 1.4** reads a table at its first lookup: `asus_shared.lua` looks something up
+  when it opens one, or the first `pyth` typed waited 290 ms.
+- **Logs**: `rime.daohui.<yyyymmdd-hhmmss>.<pid>.INFO.log`, lines `[time] [app] [error]
+  [file:line] message`. The week-old clean-up still matches them.
+- **`sync_dir`**: this librime writes `<user folder>\sync` into `installation.yaml` by
+  itself; `asus_sync.lua` and the settings app count that as not set.
+- **Learned data**: the same LevelDB files, read identically by both versions, also after
+  1.19.0 has written to them, so going back to an older DaoHui keeps them.
+- **Forgetting**: sessions now share one clock for how old a learned word is (upstream
+  7dc0efb), so words fade sooner. DaoHui's own learning, the default, has its own and
+  loses nothing: 33 of 38 taught words were still first after 240 other sentences, with
+  either version. With it turned off, librime's own: 28 of 38 before, 22 now.
+- **Compiled files** (`<user folder>\build`): 1.19.0 refuses the prism of 1.13.1 (format
+  3.0; it writes 5.0), and without a prism every key goes to the application as it is.
+  Nothing but a deployment compiles them again (stock has the server's
+  `start_maintenance` in `#if 0`), and the installer deploys only for the account that
+  runs it: another account on the computer, or a standard user whose administrator
+  installed the update, could not have typed Chinese. So the deployer writes its librime's
+  version into `build\daohui_engine.txt`, and a server that starts and finds another
+  one there, none, or files compiled since by an older DaoHui, starts a deployment as the
+  menu does; after three in a row that failed it leaves it to the user
+  (`include/DeployedEngine.h`, `test\TestDeployedEngine\run.bat`).
+- **Another program's deployer**: `_IsDeployerRunning` tried to create the deployer's
+  mutex and took "access denied" for "not running": that is what the server gets while the
+  installer's deployer runs elevated. It only looks now.
+
+## Updates that replace every program (0.17.4.24)
+
+The update to 0.17.4.23 on the user's busy computer registered the new version and left
+`DaoHuiServer.exe` and `rime.dll` of 0.17.4.22 in place (2026-12-23): `/quit` gave up
+after a second, and the installer skipped every file it could not overwrite
+(`SetOverwrite try`) without a word.
+
+- **`/quit`** tries for ten seconds, and its exit code says whether the server was asked
+  (`include/ServerControl.h`). A server that takes another one's place waits for it to end.
+- **Installer** (`output\files_in_use.nsh`): waits until the server's file is free, ends
+  the server when it does not answer, and renames a program that is still in use (Windows
+  allows that) to put the new one in its place. If a file cannot be replaced even so,
+  it says which, returns 3 and keeps the old version registered, so the update is offered
+  again.
+- **Data**: `build_daohui.bat installer` first runs `check_data.ps1`: only the package that
+  passed `package_daohui_data.py --check`, unchanged, goes into an installer.
+- **Tests**: `test\TestInstaller\run.bat` (a small installer with the same functions
+  against a server that obeys, ends late, never answers, refuses, or is loaded by another
+  program; the old way must fail), `test\TestIpcTimeout\run.bat` (`/quit` while all pipes
+  are taken).
+
+## The update test on GitHub (`.github/workflows/update-test.yml`)
+
+`test\TestUpdate\update_test.py` installs two released versions on GitHub's Windows, runs
+the new installer over them (over a server that never answers, and while the engine's file
+is locked), and types 你好 through the server's pipe before and after; then the same with
+the files of the old engine that another account would have; then it uninstalls. Both of the
+problems above came through every other test here. It refuses to run anywhere else.
+Before a release: put the installer in a **draft** release `v<version>`, push the commit as
+the branch `check/<version>`, and publish only when it has passed.
+
 ## Building
 
 Requirements (already on the development machine):
@@ -366,8 +434,10 @@ Requirements (already on the development machine):
   (`D:\src\deps\build_ser.bat`, `build_thread.bat`, `build_lib.bat`).
 - librime: headers in `include/` (committed, from librime 1.17.0; the `RimeApi` and
   `RimeLeversApi` function tables are append-only and identical up to `change_page`,
-  the last member used here) and the x64 `rime.dll` 1.13.1 in `output\` (not committed;
-  copied from a Weasel 0.17.4 installation). `lib64\rime.lib` is generated from it.
+  the last member used here) and the x64 `rime.dll` 1.19.0 in `output\` (not committed:
+  `dist\lib\rime.dll` of `rime-1.19.0-Windows-msvc-x64.7z` from librime's releases,
+  SHA-256 of the archive `bbe49f59…06e124`; lua, octagram and predict are inside).
+  `lib64\rime.lib` is generated from it: delete it when `rime.dll` changes.
 - Data in `output\data` (not committed except `weasel.yaml` and `preview/`): the stock
   Weasel 0.17.4 shared data (`*.yaml`, `essay.txt`, `opencc/`).
 - `output\rime-install.bat` (plum's installer script, not committed).

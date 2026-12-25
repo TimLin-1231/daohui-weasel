@@ -7,6 +7,8 @@ rem From Git Bash: cmd //c "D:\src\daohui\test\TestDeadSession\run.bat"
 rem   run.bat [shared data folder] [deployed user folder]
 rem Default: what the last "package_daohui_data.py --smoke" of rime-asus-zhuyin
 rem deployed. Both are copied first; the copies are what librime opens.
+rem (Run it again after a new rime.dll: librime does not read what an older
+rem one compiled. The test then finds the typed keys in place of Chinese.)
 rem Exit code 0: all checks passed.
 rem ---------------------------------------------------------------------------
 setlocal
@@ -17,7 +19,7 @@ set "PKG=D:\.rime-harness\pkg"
 set "SHARED=%~1"
 if "%SHARED%"=="" set "SHARED=%PKG%\smoke-root\data"
 set "USERDIR=%~2"
-if "%USERDIR%"=="" set "USERDIR=%PKG%\smoke-nogram\user"
+if "%USERDIR%"=="" set "USERDIR=%PKG%\smoke-gram\user"
 if not exist "%USERDIR%\build" (
   echo Error: no deployed user folder: "%USERDIR%"
   exit /b 2
