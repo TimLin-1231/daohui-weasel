@@ -1,0 +1,59 @@
+name: Update test
+
+# Install two released versions on GitHub's Windows, run the new installer over
+# them and type (test/TestUpdate/update_test.py). The new one is in a draft
+# release: push the branch check/<version>, or start it by hand with a version.
+on:
+  push:
+    branches: ['check/**']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The new version, in a draft or published release (0.17.4.24)'
+        required: true
+      old:
+        description: 'The version that is updated'
+        default: '0.17.4.23'
+      older:
+        description: 'The version before that'
+        default: '0.17.4.22'
+
+jobs:
+  update:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: write  # (reading alone does not show a draft release)
+    env:
+      ASKED: ${{ inputs.version }}
+      OLD: ${{ inputs.old || '0.17.4.23' }}
+      OLDER: ${{ inputs.older || '0.17.4.22' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get the three installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $new = if ($env:ASKED) { $env:ASKED } else { $env:GITHUB_REF_NAME -replace '^check/', '' }
+          foreach ($v in $env:OLDER, $env:OLD, $new) {
+            if ($v -notmatch '^\d+(\.\d+){3}$') { throw "not a version: $v" }
+            gh release download "v$v" --repo $env:GITHUB_REPOSITORY --pattern "daohui-$v-installer.exe" --dir installers
+            if ($LASTEXITCODE) { throw "no installer $v" }
+          }
+          Get-FileHash installers\* | Format-List Hash, Path
+          "NEW=$new" >> $env:GITHUB_ENV
+      - name: Update and type
+        shell: pwsh
+        run: python test\TestUpdate\update_test.py installers $env:OLDER $env:OLD $env:NEW
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            C:\Users\runneradmin\AppData\Local\Temp\rime.daohui
+            C:\Users\runneradmin\.daohui\logs
+          if-no-files-found: ignore

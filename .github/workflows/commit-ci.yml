@@ -51,6 +51,12 @@ jobs:
       - name: Concurrent key delivery
         shell: cmd
         run: call test\TestIpcConcurrency\run.bat
+      - name: Update over programs in use
+        shell: cmd
+        run: call test\TestInstaller\run.bat
+      - name: Files of another librime
+        shell: cmd
+        run: call test\TestDeployedEngine\run.bat
 
   lint:
     if: github.ref != 'refs/heads/daohui' && github.base_ref != 'daohui'
