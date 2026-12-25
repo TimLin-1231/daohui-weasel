@@ -6,6 +6,7 @@
 #include "resource.h"
 #include "WeaselService.h"
 #include <WeaselIPC.h>
+#include <ServerControl.h>
 #include <WeaselUI.h>
 #include <RimeWithWeasel.h>
 #include <WeaselUtility.h>
@@ -114,25 +115,21 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     return 0;
   }
 
+  const std::wstring server_mutex =
+      DAOHUI_SERVER_MUTEX_PREFIX_W + getUsername();
+  const DWORD kPatience = 10000;  // DaoHui: see ServerControl.h
   // command line option /q stops the running server
   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
+  if (quit)
+    return weasel::AskServerToQuit<weasel::Client>(server_mutex, kPatience) ? 0
+                                                                           : 1;
   // restart if already running
   {
     weasel::Client client;
-    if (client.Connect())  // try to connect to running server
-    {
-      client.ShutdownServer();
-      if (quit)
-        return 0;
-      int retry = 0;
-      while (client.Connect() && retry < 10) {
-        client.ShutdownServer();
-        retry++;
-        Sleep(50);
-      }
-      if (retry >= 10)
-        return 0;
-    } else if (quit)
+    // (No connection: none runs, or it is still starting and is left alone.)
+    if (client.Connect() &&
+        !(weasel::AskServerToQuit<weasel::Client>(server_mutex, kPatience) &&
+          weasel::WaitForServerToEnd(server_mutex, kPatience)))
       return 0;
   }
 

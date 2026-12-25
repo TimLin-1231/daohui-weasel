@@ -13,7 +13,7 @@ rem Inputs (see DAOHUI.md):
 rem   BOOST_ROOT          default D:\src\deps\boost_1_84_0 with stage\lib holding
 rem                       libboost_{serialization,wserialization,thread,chrono}
 rem                       -vc143-mt-s-{x32,x64}-1_84.lib
-rem   output\rime.dll     x64 librime (1.13.1 from Weasel 0.17.4); lib64\rime.lib
+rem   output\rime.dll     x64 librime 1.19.0 (see DAOHUI.md); lib64\rime.lib
 rem                       is generated from it when missing
 rem   include\rime_*.h    librime public headers (committed)
 rem   DAOHUI_BUILD        optional 4th version number (default: commits since 0.17.4)
@@ -76,8 +76,8 @@ if not exist msbuild mkdir msbuild
 
 rem --- librime import library (x64) ------------------------------------------
 if not exist output\rime.dll (
-  echo Error: output\rime.dll missing. Copy the x64 rime.dll of librime 1.13.x
-  echo        ^(e.g. from a Weasel 0.17.4 installation^) into output\.
+  echo Error: output\rime.dll missing. Copy dist\lib\rime.dll of
+  echo        rime-1.19.0-Windows-msvc-x64.7z ^(librime's releases^) into output\.
   exit /b 1
 )
 if not exist lib64\rime.lib (
@@ -128,6 +128,10 @@ if not exist "%MAKENSIS%" (
   echo Error: makensis not found: "%MAKENSIS%"
   exit /b 1
 )
+rem install.nsi packs output\data_daohui with wildcards: only the package that
+rem passed its check may go in.
+powershell -NoProfile -ExecutionPolicy Bypass -File check_data.ps1
+if errorlevel 1 exit /b 1
 "%MAKENSIS%" /DDAOHUI_VERSION=%VERSION_MAJOR%.%VERSION_MINOR%.%VERSION_PATCH% /DDAOHUI_BUILD=%DAOHUI_BUILD% /DPRODUCT_VERSION=%PRODUCT_VERSION% output\install.nsi
 exit /b %errorlevel%
 

@@ -12,7 +12,8 @@
 // A fake server, on a pipe of its own (never DaoHuiServer's), answers some
 // requests late on purpose; the client is compiled from its own sources.
 // Then the real server's dispatch (ServerPart.cpp), on another pipe of the
-// test's, with the language bar's commands.
+// test's, with the language bar's commands. Also: the server is asked to quit,
+// and waited for, on a busy computer too (ServerControl.h).
 // Build and run: test\TestIpcTimeout\run.bat. Exit code 0: all checks passed.
 
 #include <WeaselIPC.h>
@@ -29,6 +30,7 @@ std::wstring TestPipeName();
 #include "../../WeaselIPC/PipeChannel.cpp"
 
 #include <resource.h>  // (ID_WEASELTRAY_DEPLOY)
+#include <ServerControl.h>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -56,6 +58,10 @@ struct FakeServer {
   std::atomic<int> sessions_started{0};
   std::atomic<int> sessions_ended{0};
   std::atomic<int> connections{0};
+  std::atomic<int> asked_to_quit{0};
+  std::atomic<DWORD> quits_after{0};        // ms from being asked to its end
+  std::atomic<ULONGLONG> no_pipe_until{0};  // no free pipe instance before
+  HANDLE running = NULL;                    // the mutex of a running server
   std::mutex mutex;
   std::set<DWORD> sessions;
   DWORD next_session = 100;
@@ -91,6 +97,13 @@ struct FakeServer {
         return sessions.count(msg.lParam) ? 1 : 0;  // taken
       case WEASEL_IPC_TRAY_COMMAND:
         return 1;  // (handled)
+      case WEASEL_IPC_SHUTDOWN_SERVER:
+        ++asked_to_quit;
+        std::thread([this] {
+          ::Sleep(quits_after);
+          ::CloseHandle(running);
+        }).detach();
+        return 0;
       default:
         return 0;
     }
@@ -145,6 +158,8 @@ struct FakeServer {
         } else {
           ::CloseHandle(pipe);
         }
+        while (::GetTickCount64() < no_pipe_until)
+          ::Sleep(20);
         pipe = NewInstance();
       }
     }).detach();
@@ -306,6 +321,31 @@ bool WaitFor(const std::atomic<int>& n, int value, DWORD ms) {
   return n >= value;
 }
 
+// "DaoHuiServer.exe /quit" and a server that starts in the place of another.
+void ServerQuits() {
+  std::printf("The server is asked to quit while it has no free pipe\n");
+  g_server.NoneLate();
+  const std::wstring mutex =
+      L"TestIpcTimeout-server-" + std::to_wstring(::GetCurrentProcessId());
+  Check(weasel::AskServerToQuit<weasel::ClientImpl>(mutex, 5000) &&
+            g_server.asked_to_quit == 0,
+        "no server runs: nobody is asked");
+  g_server.running = ::CreateMutexW(NULL, FALSE, mutex.c_str());
+  g_server.quits_after = 1500;
+  g_server.no_pipe_until = Now() + 2500;
+  weasel::ClientImpl other;  // takes the free instance
+  other.Connect(weasel::ServerLauncher());
+  weasel::ClientImpl once;
+  Check(!once.Connect(weasel::ServerLauncher()),
+        "one try is not enough (as it was)");
+  Check(weasel::AskServerToQuit<weasel::ClientImpl>(mutex, 10000) &&
+            g_server.asked_to_quit == 1,
+        "it is asked all the same, once");
+  Check(!weasel::WaitForServerToEnd(mutex, 300), "it is still ending");
+  Check(weasel::WaitForServerToEnd(mutex, 10000) && !weasel::ServerRuns(mutex),
+        "and waited for until it has ended");
+}
+
 // The real server's dispatch (ServerPart.cpp): the language bar's commands
 // are answered before they run, and run even when the client gave up.
 void RealServerTrayCommand() {
@@ -359,6 +399,7 @@ int wmain() {
   KeyLate();
   StillLate();
   SessionLost();
+  ServerQuits();
 
   // (Clients made from here on, and the real server, use this pipe.)
   g_pipe_name = L"\\\\.\\pipe\\DaoHuiIpcTimeoutTest-server-" + pid;

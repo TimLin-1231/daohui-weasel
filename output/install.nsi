@@ -55,6 +55,11 @@ SetCompressor /SOLID lzma
 ; Request application privileges for Windows Vista
 RequestExecutionLevel admin
 
+!define SERVER_EXE "DaoHuiServer.exe"
+!include files_in_use.nsh
+!insertmacro StopServerFunction ""
+!insertmacro StopServerFunction "un."
+
 ;--------------------------------
 
 ; Pages
@@ -67,6 +72,8 @@ RequestExecutionLevel admin
 Var Upgrading
 ; <user folder>\wanxiang-lts-zh-hant.gram, set by the main section
 Var ModelPath
+; The version that is being replaced
+Var OldVersion
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TEXT "$(FINISHTEXT)"
 !define MUI_FINISHPAGE_RUN
@@ -100,6 +107,7 @@ LangString CONFIRMATION ${LANG_TRADCHINESE} "安裝前，請先卸載舊版本�
 LangString SYSTEMVERSIONNOTOK ${LANG_TRADCHINESE} "您的系統不被支持，最低系統要求：64 位元 Windows 8.1！"
 LangString FINISHTEXT ${LANG_TRADCHINESE} "島輝已經安裝好了，不需要重新開機。$\r$\n$\r$\n• 切換輸入法：按 Windows 鍵＋空白鍵，選「島輝」。$\r$\n• 中文／英文切換：連按兩下 Shift。$\r$\n• 已經開著的程式要關掉再打開，才會用到島輝。"
 LangString FINISHRUN ${LANG_TRADCHINESE} "下載語言模型（約 410 MB，讓整句選字更準確）"
+LangString NOTREPLACED ${LANG_TRADCHINESE} "這些檔案正在使用，還是舊的：$NotReplaced$\r$\n$\r$\n請重新開機，再安裝一次。"
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 LangString DISPLAYNAME ${LANG_SIMPCHINESE} "島輝输入法"
@@ -118,6 +126,7 @@ LangString CONFIRMATION ${LANG_SIMPCHINESE} '安装前，请先卸载旧版本�
 LangString SYSTEMVERSIONNOTOK ${LANG_SIMPCHINESE} "您的系统不被支持，最低系统要求：64 位 Windows 8.1！"
 LangString FINISHTEXT ${LANG_SIMPCHINESE} "島輝已经安装好了，不需要重新开机。$\r$\n$\r$\n• 切换输入法：按 Windows 键＋空格键，选「島輝」。$\r$\n• 中文／英文切换：连按两下 Shift。$\r$\n• 已经打开的程序要关闭再打开，才会用到島輝。"
 LangString FINISHRUN ${LANG_SIMPCHINESE} "下载语言模型（约 410 MB，让整句选字更准确）"
+LangString NOTREPLACED ${LANG_SIMPCHINESE} "这些文件正在使用，还是旧的：$NotReplaced$\r$\n$\r$\n请重新开机，再安装一次。"
 
 !insertmacro MUI_LANGUAGE "English"
 LangString DISPLAYNAME ${LANG_ENGLISH} "DaoHui"
@@ -136,6 +145,7 @@ LangString CONFIRMATION ${LANG_ENGLISH} "Before installation, please uninstall t
 LangString SYSTEMVERSIONNOTOK ${LANG_ENGLISH} "Your system is not supported. DaoHui requires 64-bit Windows 8.1 or later."
 LangString FINISHTEXT ${LANG_ENGLISH} "DaoHui is installed; no restart is needed.$\r$\n$\r$\n• Switch input methods with Windows+Space and pick DaoHui.$\r$\n• Press Shift twice to switch between Chinese and English.$\r$\n• Applications already running use DaoHui once they are opened again."
 LangString FINISHRUN ${LANG_ENGLISH} "Download the language model (about 410 MB, for better sentence conversion)"
+LangString NOTREPLACED ${LANG_ENGLISH} "These files are in use and still the old ones:$NotReplaced$\r$\n$\r$\nPlease restart the computer and install again."
 
 ;--------------------------------
 
@@ -162,6 +172,7 @@ skip:
   ; DaoHui: an older DaoHui is replaced without asking (stock asked to
   ; uninstall it first, at every update).
   StrCpy $Upgrading "1"
+  ReadRegStr $OldVersion HKLM "${REG_UNINST_KEY}" "DisplayVersion"
 
   ; Backup data directory from previous installation, user files may exist
   ReadRegStr $R1 HKLM "${DAOHUI_REG_KEY}" "WeaselRoot"
@@ -171,7 +182,8 @@ skip:
   CopyFiles $R1\data\*.* $TEMP\daohui-backup
 
 call_uninstaller:
-  ExecWait '"$R1\DaoHuiServer.exe" /quit'
+  Push "$R1"
+  Call StopServer
   ExecWait '"$R1\DaoHuiSetup.exe" /u'
   ; Remove registry keys (DaoHui's own only; never Software\Rime)
   DeleteRegKey HKLM "${DAOHUI_REG_KEY}"
@@ -233,8 +245,8 @@ Section "DaoHui"
   ; Reset INSTDIR for the new version
   StrCpy $INSTDIR "${DAOHUI_ROOT}"
 
-  IfFileExists "$INSTDIR\DaoHuiServer.exe" 0 +2
-  ExecWait '"$INSTDIR\DaoHuiServer.exe" /quit'
+  Push "$INSTDIR"
+  Call StopServer
 
   SetOverwrite try
   ; Set output path to the installation directory.
@@ -260,20 +272,21 @@ program_files:
   File "stop_service.bat"
   ; TSF text service, 32-bit and 64-bit. DaoHuiSetup copies them to
   ; SysWOW64\daohui.dll and System32\daohui.dll and registers them.
-  File "daohui.dll"
-  File "daohuix64.dll"
+  ${PutProgram} "daohui.dll"
+  ${PutProgram} "daohuix64.dll"
   ; legacy IMM32 IME (registered only when "Legacy IME" is chosen)
-  File "daohui.ime"
-  File "daohuix64.ime"
+  ${PutProgram} "daohui.ime"
+  ${PutProgram} "daohuix64.ime"
   ; x64 server, deployer and engine
-  File "DaoHuiDeployer.exe"
-  File "DaoHuiServer.exe"
-  File "rime.dll"
-  File "WinSparkle.dll"
+  ${PutProgram} "DaoHuiDeployer.exe"
+  ${PutProgram} "DaoHuiServer.exe"
+  ${PutProgram} "rime.dll"
+  ${PutProgram} "WinSparkle.dll"
 
-  File "DaoHuiSetup.exe"
+  ${PutProgram} "DaoHuiSetup.exe"
   ; settings / updates / model download app (Tauri, D:\Document\輸入法\app\daohui-settings)
-  File "DaoHuiSettings.exe"
+  ${PutProgram} "DaoHuiSettings.exe"
+  ClearErrors
   ; shared data files
   SetOutPath $INSTDIR\data
   File "data\*.yaml"
@@ -296,6 +309,7 @@ program_files:
   SetOutPath $INSTDIR\data\opencc
   File "data_daohui\opencc\*.json"
   File "data_daohui\opencc\*.ocd2"
+  ${CheckPut} "data"
 
   SetOutPath $INSTDIR
 
@@ -340,7 +354,13 @@ program_files:
   ; Write the uninstall keys for Windows
   WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayName" "$(DISPLAYNAME)"
   WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayIcon" '"$INSTDIR\DaoHuiServer.exe"'
-  WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayVersion" "${DAOHUI_VERSION}.${DAOHUI_BUILD}"
+  ; (With old files left, still the old version: the settings app goes on
+  ; offering the update.)
+  ${If} $NotReplaced == ""
+  ${OrIf} $OldVersion == ""
+    StrCpy $OldVersion "${DAOHUI_VERSION}.${DAOHUI_BUILD}"
+  ${EndIf}
+  WriteRegStr HKLM "${REG_UNINST_KEY}" "DisplayVersion" "$OldVersion"
   WriteRegStr HKLM "${REG_UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${REG_UNINST_KEY}" "Publisher" "島輝"
   WriteRegStr HKLM "${REG_UNINST_KEY}" "URLInfoAbout" "${DAOHUI_HOMEPAGE}"
@@ -353,7 +373,7 @@ program_files:
   ; DaoHui: deploy without the schema menu and style dialogs (/install showed
   ; them whenever the user folder had no record of them, i.e. at every
   ; update): default.yaml makes 島輝注音 the only schema anyway.
-  ExecWait "$INSTDIR\DaoHuiDeployer.exe /deploy"
+  ExecWait '"$INSTDIR\DaoHuiDeployer.exe" /deploy'
 
   ; don't redirect on 64 bit system for auto run setting
   SetRegView 64
@@ -382,6 +402,11 @@ program_files:
 
   ; (No reboot prompt: see .onInit.)
 
+  ${If} $NotReplaced != ""
+    SetErrorLevel 3
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(NOTREPLACED)" /SD IDOK
+  ${EndIf}
+
 SectionEnd
 
 ; Optional section (can be disabled by the user)
@@ -409,7 +434,8 @@ SectionEnd
 
 Section "Uninstall"
 
-  ExecWait '"$INSTDIR\DaoHuiServer.exe" /quit'
+  Push "$INSTDIR"
+  Call un.StopServer
 
   ExecWait '"$INSTDIR\DaoHuiSetup.exe" /u'
 
