@@ -41,7 +41,11 @@ NOTE = USER / "build" / "daohui_engine.txt"  # include/DeployedEngine.h
 LOGS = Path(os.environ["TEMP"]) / "rime.daohui"
 ENTER, CTRL_ENTER = 0xFF0D, 0xFF0D | 4 << 16  # keycode | modifiers << 16 (include/KeyEvent.h)
 HELLO_KEYS, HELLO = [*map(ord, "su3cl3"), ENTER], "\u4f60\u597d"  # 你好
-WORD = "kubectl"  # taken for bopomofo until it is taught: Ctrl+Enter sends the letters as typed
+WORD = "kubectl"
+# Enter can return the letters as typed even before teaching (raw keys).
+# Ask for a completion, so a passing test requires the missing suffix.
+TAB = 0xFF09
+COMPLETE = [*map(ord, "kube"), TAB, TAB]
 BUILT_IN = re.compile(rb"(?<![0-9]\0)((?:[0-9]\0){1,3}(?:\.\0(?:[0-9]\0){1,5}){3})(?![0-9]\0|\.\0)")
 
 k32 = C.WinDLL("kernel32", use_last_error=True)
@@ -277,8 +281,10 @@ def main() -> int:
     check(all(v[p] == old for p in PROGRAMS), "every program is of this version", v)
     server()
     check_typing()
-    first, taught, got = (type_once([*map(ord, WORD), k]) for k in (ENTER, CTRL_ENTER, ENTER))
-    check(first != WORD and taught == got == WORD, "learns a word", f"{first}, taught {taught}: {got}")
+    first = type_once(COMPLETE)
+    taught = type_once([*map(ord, WORD), CTRL_ENTER])
+    got = type_once(COMPLETE)
+    check(first != WORD and taught == got == WORD, "learns to complete a word", f"{first}, taught {taught}: {got}")
     old_engine, old_prism = v["rime.dll"], prism()
     saved = Path(os.environ["TEMP"]) / "build-of-the-old-engine"
     shutil.rmtree(saved, ignore_errors=True)
@@ -297,7 +303,7 @@ def main() -> int:
     check(v["rime.dll"].startswith(note() or "?"), "deployed by the new engine", f"{note()}, {old_prism} -> {prism()}")
     server()
     check_typing()
-    got = type_once([*map(ord, WORD), ENTER])
+    got = type_once(COMPLETE)
     check(got == WORD, "still knows what it was taught", got)
     errors = new_log_errors(began)
     check(not errors, "no error in the engine's log", errors[:4] or "")
@@ -310,11 +316,16 @@ def main() -> int:
         shutil.rmtree(USER / "build")
         shutil.copytree(saved, USER / "build")
         if with_note:
-            NOTE.write_text(engine + "\n", encoding="utf-8")
+            # Match NoteDeployment's binary LF. A text-mode CRLF leaves a
+            # literal CR in ReadEngineNote, correctly triggering a rebuild.
+            NOTE.write_bytes((engine + "\n").encode("utf-8"))
+            check(NOTE.read_bytes() == (engine + "\n").encode() and prism() == old_prism,
+                  "old files with an exact new-engine marker", prism())
     old_files(with_note=True)  # what the note says is believed
     server(seconds=0)
     got = typed(seconds=8)
-    check(got != HELLO, "with a note that is not true: no Chinese (the typing check notices)", got)
+    check(got != HELLO and prism() == old_prism,
+          "with a note that is not true: no Chinese (the typing check notices)", f"{got}, {prism()}")
     check(quit_server(), "/quit ends the server")
     old_files(with_note=False)
     server(seconds=0)
